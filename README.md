@@ -87,7 +87,8 @@ npm run dev
 
 | Variable              | Obligatoire | Description                                                        |
 | --------------------- | ----------- | ------------------------------------------------------------------ |
-| `DATABASE_URL`        | oui         | URL de connexion PostgreSQL                                        |
+| `DATABASE_URL`        | oui         | URL de connexion PostgreSQL (poolée en production)                 |
+| `DATABASE_URL_UNPOOLED` | oui       | Connexion directe utilisée par les migrations                      |
 | `JWT_SECRET`          | oui         | Secret de signature des tokens (`openssl rand -base64 48`)         |
 | `MISTRAL_API_KEY`     | oui         | Clé API Mistral pour la génération de tâches                       |
 | `NEXT_PUBLIC_SITE_URL`| non         | URL publique (Open Graph). Déduite automatiquement sur Vercel      |
@@ -97,6 +98,6 @@ npm run dev
 ## Déploiement sur Vercel
 
 1. Importer le dépôt GitHub dans Vercel (framework détecté : Next.js).
-2. Ajouter une base PostgreSQL (ex. Neon via le Marketplace Vercel) : `DATABASE_URL` est injectée automatiquement.
+2. Ajouter une base PostgreSQL (ex. Neon via le Marketplace Vercel) : `DATABASE_URL` et `DATABASE_URL_UNPOOLED` sont injectées automatiquement.
 3. Renseigner `JWT_SECRET` et `MISTRAL_API_KEY` dans *Settings → Environment Variables*.
 4. Déployer : le script `vercel-build` génère le client Prisma, applique les migrations (`prisma migrate deploy`) puis lance `next build`.
