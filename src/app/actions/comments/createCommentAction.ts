@@ -1,6 +1,7 @@
 "use server";
 
-import { IComment, prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma";
+import type { IComment } from "@/types";
 import { cookies } from "next/headers";
 import { verifyToken } from "@/app/utils/auth";
 import { hasProjectAccess } from "@/app/utils/permissions";
@@ -24,7 +25,7 @@ export async function createCommentAction(
     const token = cookieStore.get("auth_token")?.value;
 
     if (!token) {
-      throw new Error("Utilisateur non authentifié");
+      return { success: false, message: "Utilisateur non authentifié" };
     }
 
     const decoded = await verifyToken(token);
@@ -52,7 +53,6 @@ export async function createCommentAction(
 
     revalidatePath(`/projects/${projectId}`);
 
-    console.log("Commentaire créé avec succès :", comment);
 
     const normalizedComment: IComment = {
       id: comment.id,
@@ -71,8 +71,8 @@ export async function createCommentAction(
       message: "Commentaire ajouté",
       data: { comment: normalizedComment },
     };
-  } catch (err: any) {
+  } catch (err) {
     console.error("Erreur createCommentAction:", err);
-    return { success: false, message: err.message || "Erreur serveur" };
+    return { success: false, message: "Erreur serveur" };
   }
 }

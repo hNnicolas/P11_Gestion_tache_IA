@@ -30,7 +30,6 @@ export async function createUser(data: {
     throw new Error(json.error || "Erreur lors de la création du compte");
   }
 
-  console.log("Utilisateur créé via le backend :", json.user);
 
   return json.user;
 }

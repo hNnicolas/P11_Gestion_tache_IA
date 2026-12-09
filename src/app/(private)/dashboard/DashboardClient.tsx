@@ -1,304 +1,153 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
 import CreateProjectModal from "@/components/modals/CreateProjectModal";
-import DashboardTasksView from "@/components/DashboardTasksView";
-import { UserForClient } from "@/app/actions/users/getAllUsersAction";
-import { searchTasksAction } from "@/app/actions/tasks/searchTasksAction";
-import { getAssignedTasksAction } from "@/app/actions/tasks/getAssignedTasksAction";
-import { useEventBus } from "@/hooks/useEventBus";
-import { ITask as PrismaITask } from "@/lib/prisma";
+import EditTaskModal from "@/components/modals/EditTaskModal";
+import TasksList from "@/components/TaskList";
+import TasksKanban from "@/components/TasksKanban";
+import type { UserForClient } from "@/app/actions/users/getAllUsersAction";
+import type { ITask } from "@/types";
 
-// Props du composant DashboardClient
 type Props = {
   user: { id: string; name: string; email: string };
+  initialTasks: ITask[];
   allUsers: UserForClient[];
 };
 
-export default function DashboardClient({ user, allUsers }: Props) {
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [tasks, setTasks] = useState<PrismaITask[]>([]);
-  const [searchResults, setSearchResults] = useState<PrismaITask[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
+const VIEWS = [
+  { id: "LIST", label: "Liste", icon: "/images/icons/icon-liste.png" },
+  { id: "KANBAN", label: "Kanban", icon: "/images/icons/icon-kanban.png" },
+] as const;
+
+const normalize = (s: string) =>
+  s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+
+export default function DashboardClient({ user, initialTasks, allUsers }: Props) {
+  const router = useRouter();
+  const [tasks, setTasks] = useState(initialTasks);
+  const [query, setQuery] = useState("");
   const [view, setView] = useState<"LIST" | "KANBAN">("LIST");
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [selectedTask, setSelectedTask] = useState<ITask | null>(null);
 
-  const fullName = user.name || "";
-  const [firstName, lastName] = fullName.split(" ");
+  const q = normalize(query.trim());
+  const visibleTasks = q
+    ? tasks.filter((t) =>
+        normalize(`${t.title} ${t.description ?? ""}`).includes(q)
+      )
+    : tasks;
 
-  const { on, off } = useEventBus();
-
-  /** Normalise une tâche pour correspondre au type Prisma.ITask */
-  const normalizeTask = (t: any): PrismaITask => ({
-    id: t.id,
-    title: t.title,
-    description: t.description ?? null,
-    status: t.status,
-    dueDate: t.dueDate ? new Date(t.dueDate) : null,
-    assignees: Array.isArray(t.assignees)
-      ? t.assignees.map((a: any) => ({
-          user: {
-            id: a.user.id,
-            name: a.user.name ?? null,
-            email: a.user.email ?? "",
-          },
-        }))
-      : [],
-
-    comments: (t.comments ?? []).map((c: any) => ({
-      id: c.id,
-      content: c.content,
-      author: {
-        id: c.author.id,
-        name: c.author.name ?? null,
-      },
-      createdAt: new Date(c.createdAt),
-      updatedAt: new Date(c.updatedAt),
-    })),
-
-    projectId: t.projectId ?? t.project?.id ?? "",
-    project: t.project ?? {
-      id: t.projectId ?? "",
-      name: "Projet inconnu",
-      description: null,
-    },
-
-    priority: t.priority ?? "MEDIUM",
-    creatorId: t.creatorId ?? t.project?.ownerId ?? "",
-  });
-
-  /** NORMALISE résultats de recherche */
-  const normalizeSearchResult = (t: any): PrismaITask => ({
-    id: t.id,
-    title: t.title,
-    description: t.description ?? null,
-    status: t.status,
-    dueDate: t.dueDate ? new Date(t.dueDate) : null,
-
-    assignees: [],
-    comments: [],
-    projectId: "",
-    project: { id: "", name: "Projet inconnu", description: null },
-    priority: "MEDIUM",
-    creatorId: "",
-  });
-
-  const filterTasksForUser = (tasks: any[]) =>
-    tasks.filter(
-      (t: any) =>
-        Array.isArray(t.assignees) &&
-        t.assignees.some((a: any) => a.user?.id === user.id)
+  const handleTaskUpdated = (updated: ITask) => {
+    const stillAssigned = updated.assignees.some((a) => a.user.id === user.id);
+    setTasks((prev) =>
+      stillAssigned
+        ? prev.map((t) => (t.id === updated.id ? updated : t))
+        : prev.filter((t) => t.id !== updated.id)
     );
-
-  const updateTaskState = (
-    updateFn: (prev: PrismaITask[]) => PrismaITask[]
-  ) => {
-    setTasks((prev) => updateFn(prev));
-    setSearchResults((prev) => updateFn(prev));
-  };
-
-  const refreshTasks = async () => {
-    try {
-      const assignedTasks: any[] = await getAssignedTasksAction();
-      const userTasks: PrismaITask[] =
-        filterTasksForUser(assignedTasks).map(normalizeTask);
-      setTasks(userTasks);
-      setSearchResults(userTasks);
-    } catch (err) {
-      console.error("Erreur récupération tâches assignées :", err);
-    }
-  };
-
-  useEffect(() => {
-    refreshTasks();
-
-    const handleCreated = (task: any) => {
-      if (!task.assignees.some((a: any) => a.user.id === user.id)) return;
-      const normalized = normalizeTask(task);
-      updateTaskState((prev) =>
-        prev.some((t) => t.id === normalized.id) ? prev : [normalized, ...prev]
-      );
-    };
-
-    const handleUpdated = (task: any) => {
-      if (!task.assignees.some((a: any) => a.user.id === user.id)) return;
-      const normalized = normalizeTask(task);
-      updateTaskState((prev) =>
-        prev.map((t) => (t.id === normalized.id ? normalized : t))
-      );
-    };
-
-    const handleDeleted = ({ id }: { id: string }) => {
-      updateTaskState((prev) => prev.filter((t) => t.id !== id));
-    };
-
-    on("taskCreated", handleCreated);
-    on("taskUpdated", handleUpdated);
-    on("taskDeleted", handleDeleted);
-
-    return () => {
-      off("taskCreated", handleCreated);
-      off("taskUpdated", handleUpdated);
-      off("taskDeleted", handleDeleted);
-    };
-  }, []);
-
-  const handleSearchTasks = async () => {
-    if (!searchQuery.trim()) {
-      setSearchResults(tasks);
-      return;
-    }
-
-    const result = await searchTasksAction(searchQuery);
-
-    console.log("🔍 Résultat brut du backend :", result.tasks);
-
-    if (result.success) {
-      const normalized = result.tasks.map(normalizeSearchResult);
-      setSearchResults(normalized);
-      setSearchQuery("");
-    } else {
-      alert(result.message);
-    }
   };
 
   return (
-    <div
-      className="flex flex-col items-center bg-[#F9FAFB] min-h-screen py-10 pb-20"
-      role="main"
-    >
-      <section
-        className="w-full max-w-[1500px] px-4 md:px-6 lg:px-8"
-        role="region"
-        aria-labelledby="dashboard-title"
-        tabIndex={0}
-      >
-        <div className="flex flex-col md:flex-row md:items-start md:justify-between w-full gap-6">
-          <div className="flex flex-col pl-4 md:pl-0">
-            <h1
-              id="dashboard-title"
-              className="text-[--color-principal] font-semibold text-2xl"
-              tabIndex={0}
-            >
-              Tableau de bord
-            </h1>
-            <p
-              className="small-text mt-4 text-[--color-sous-texte]"
-              tabIndex={0}
-            >
-              Bonjour {firstName} {lastName}, voici un aperçu de vos projets et
-              tâches
-            </p>
-            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 mt-6">
-              <button
-                className={`flex items-center gap-2 px-4 py-2 rounded-[10px] focus:outline-none focus:ring-2 ${
-                  view === "LIST"
-                    ? "bg-[#FFE8D9] text-[#A23E00]"
-                    : "bg-[#FFFFFF] text-[#A23E00]"
-                }`}
-                onClick={() => setView("LIST")}
-                aria-label="Afficher les tâches en liste"
-              >
-                <img
-                  src="/images/icons/icon-liste.png"
-                  alt="Icône liste"
-                  className="h-5 w-5"
-                />
-                <span className="font-medium text-[#A23E00]!">Liste</span>
-              </button>
-
-              <button
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg focus:outline-none focus:ring-2 ${
-                  view === "KANBAN"
-                    ? "bg-[#FFE8D9] text-[#A23E00]"
-                    : "bg-[#FFFFFF] text-[#A23E00]"
-                }`}
-                onClick={() => setView("KANBAN")}
-                aria-label="Afficher les tâches en kanban"
-              >
-                <img
-                  src="/images/icons/icon-kanban.png"
-                  alt="Icône kanban"
-                  className="h-5 w-5"
-                />
-                <span className="font-medium text-[#A23E00]!">Kanban</span>
-              </button>
-            </div>
-          </div>
-          <button
-            onClick={() => setIsModalOpen(true)}
-            className="bg-black text-white px-4 py-2 ml-5 rounded-[10px] text-sm font-medium hover:opacity-90 transition focus:outline-none focus:ring-2"
-            aria-label="Créer un nouveau projet"
+    <div className="flex flex-col items-center px-4 py-10 pb-20 md:px-6 lg:px-8">
+      <div className="flex w-full max-w-[1500px] flex-col gap-6 md:flex-row md:items-start md:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold text-(--color-principal)">
+            Tableau de bord
+          </h1>
+          <p className="small-text mt-4">
+            Bonjour {user.name}, voici un aperçu de vos projets et tâches
+          </p>
+          <div
+            role="group"
+            aria-label="Mode d'affichage des tâches"
+            className="mt-6 flex flex-wrap items-center gap-3"
           >
-            + Créer un projet
-          </button>
+            {VIEWS.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                aria-pressed={view === v.id}
+                onClick={() => setView(v.id)}
+                className={`flex items-center gap-2 rounded-[10px] px-4 py-2 font-medium text-(--color-principal) ${
+                  view === v.id ? "bg-[#FFE8D9]" : "bg-white hover:bg-[#FFF4EC]"
+                }`}
+              >
+                <img src={v.icon} alt="" width={20} height={20} className="h-5 w-5" />
+                {v.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </section>
+        <button
+          type="button"
+          onClick={() => setIsModalOpen(true)}
+          className="w-fit rounded-[10px] bg-black px-4 py-2 text-sm font-medium text-white hover:bg-gray-800"
+        >
+          + Créer un projet
+        </button>
+      </div>
 
       <section
-        className="w-full max-w-[1500px] px-4 md:px-6 lg:px-8 py-6 bg-white rounded-[10px] border border-[#E5E7EB] shadow-sm mt-6"
-        role="region"
         aria-labelledby="assigned-tasks-title"
-        tabIndex={0}
+        className="mt-6 w-full max-w-[1500px] rounded-[10px] border border-[#E5E7EB] bg-white px-4 py-6 shadow-sm md:px-6 lg:px-8"
       >
-        <div className="flex items-center justify-between mb-2">
-          <div className="flex flex-col">
-            <h2
-              id="assigned-tasks-title"
-              className="font-semibold text-lg"
-              tabIndex={0}
-            >
+        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 id="assigned-tasks-title" className="text-lg font-semibold">
               Mes tâches assignées
             </h2>
-            <span
-              className="block text-[--color-sous-texte] small-text mt-1"
-              tabIndex={0}
-            >
-              Par ordre de priorité
-            </span>
+            <p className="small-text mt-1">Par ordre de priorité</p>
           </div>
-          <div className="flex items-center border border-gray-200 rounded-[7px] px-3 py-1.5 bg-white">
+          <search className="flex items-center gap-2 rounded-[7px] border border-gray-300 bg-white px-3 py-1.5">
+            <label htmlFor="dashboard-search" className="sr-only">
+              Rechercher une tâche
+            </label>
             <input
-              type="text"
-              placeholder="Rechercher une tâche..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleSearchTasks()}
-              className="outline-none text-sm text-gray-600 bg-transparent w-48 p-2"
-              aria-label="Recherche de tâche"
+              id="dashboard-search"
+              type="search"
+              placeholder="Rechercher une tâche…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="w-48 bg-transparent p-2 text-sm text-gray-800"
             />
-            <button
-              onClick={handleSearchTasks}
-              aria-label="Rechercher la tâche"
-              className="ml-2 focus:outline-none focus:ring-2 rounded"
-            >
-              <img
-                src="/images/icons/search.png"
-                alt="Icône de recherche"
-                className="w-4 h-4"
-              />
-            </button>
-          </div>
+            <img src="/images/icons/search.png" alt="" width={16} height={16} />
+          </search>
         </div>
 
-        <DashboardTasksView
-          tasks={searchResults}
-          project={null}
-          currentUserId={user.id}
-          view={view}
-          setView={setView}
-          allUsers={allUsers}
-        />
+        <p role="status" className="sr-only">
+          {q ? `${visibleTasks.length} tâche(s) trouvée(s)` : ""}
+        </p>
+
+        {tasks.length === 0 ? (
+          <p className="text-sm text-gray-700">
+            Aucune tâche ne vous est assignée pour le moment.
+          </p>
+        ) : visibleTasks.length === 0 ? (
+          <p className="text-sm text-gray-700">
+            Aucune tâche ne correspond à « {query} ».
+          </p>
+        ) : view === "LIST" ? (
+          <TasksList tasks={visibleTasks} onTaskView={setSelectedTask} />
+        ) : (
+          <TasksKanban tasks={visibleTasks} onTaskView={setSelectedTask} />
+        )}
       </section>
 
-      {isModalOpen && (
-        <CreateProjectModal
-          isOpen={isModalOpen}
-          setIsOpen={setIsModalOpen}
-          currentUser={user}
-          allUsers={allUsers}
-          onProjectCreated={refreshTasks}
+      {selectedTask && (
+        <EditTaskModal
+          task={selectedTask}
+          onClose={() => setSelectedTask(null)}
+          onTaskUpdated={handleTaskUpdated}
         />
       )}
+
+      <CreateProjectModal
+        isOpen={isModalOpen}
+        setIsOpen={setIsModalOpen}
+        currentUser={user}
+        allUsers={allUsers}
+        onProjectCreated={(project) => router.push(`/projects/${project.id}`)}
+      />
     </div>
   );
 }

@@ -1,112 +1,68 @@
 @import "tailwindcss";
 
-/* Variables personnalisées */
 :root {
   --color-principal: #a23e00;
+  --color-accent: #db7433;
   --color-text: #1f1f1f;
-  --color-sous-texte: #6b7280;
+  --color-sous-texte: #5b6370;
   --color-tag1: #b81c1c;
   --color-tag1-bg: #fce8e8;
-
   --color-tag2: #805200;
   --color-tag2-bg: #fff4d6;
   --color-tag3: #1f6d32;
   --color-tag3-bg: #dcfce7;
   --color-button-hover: #e5e7eb;
 
-  --font-primary: "Manrope", sans-serif;
-  --font-secondary: "Inter", sans-serif;
-
-  --font-heading-size: 24px;
-  --font-text-size: 18px;
-  --font-subtext-size: 14px;
+  --font-primary: var(--font-manrope), "Manrope", system-ui, sans-serif;
+  --font-secondary: var(--font-inter), "Inter", system-ui, sans-serif;
 }
 
-/* Conteneur principal limité */
-.container {
-  max-width: 1440px;
-  max-height: 1744px;
-  width: 100%;
-  height: 100%;
-  margin: 0 auto;
-  overflow: auto;
+/* En couche base pour que les utilitaires Tailwind restent prioritaires. */
+@layer base {
+  body {
+    color: var(--color-text);
+    font-family: var(--font-primary);
+    background-color: #ffffff;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: var(--font-primary);
+    font-weight: 600;
+  }
+
+  button {
+    font-family: var(--font-primary);
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-principal);
+    outline-offset: 2px;
+  }
 }
 
-/* Thème clair */
-body {
-  color: var(--color-text);
-  font-family: var(--font-primary);
+@layer components {
+  .small-text {
+    font-family: var(--font-secondary);
+    font-size: 14px;
+    color: var(--color-sous-texte);
+  }
 }
 
-/* Titres principaux */
-h1,
-h2,
-h3,
-h4,
-h5,
-h6 {
-  font-family: var(--font-primary);
-  font-weight: 600; /* Semi Bold */
-  font-size: var(--font-heading-size);
-}
-
-/* Texte standard */
-p,
-span,
-a {
-  font-family: var(--font-primary);
-  font-size: var(--font-text-size);
-  color: var(--color-text);
-}
-
-/* Sous-texte */
-.small-text {
-  font-family: var(--font-secondary);
-  font-size: var(--font-subtext-size);
-  color: var(--color-sous-texte);
-  font-size: 14px;
-}
-
-/* Tags */
-.tag1 {
-  background: #ffe2e0;
-  color: #fa5c5c;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-}
-.tag2 {
-  background: #fff2d0;
-  color: #e8b043;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-}
-.tag3 {
-  background: #dcfce7;
-  color: #16a34a;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-}
-.tag4 {
-  background: #ffe2e0;
-  color: #f87171;
-  padding: 4px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-/* Boutons */
-button {
-  font-family: var(--font-primary);
-  cursor: pointer;
-}
-
-button:hover {
-  background-color: var(--color-button-hover);
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

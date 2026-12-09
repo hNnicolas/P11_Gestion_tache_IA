@@ -1,29 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { loginUserAction } from "@/app/actions/users/loginUserAction";
+import { loginUser } from "@/app/actions/users/loginUserAction";
+import { AUTH_COOKIE, authCookieOptions } from "@/app/utils/auth";
 
 export async function POST(req: NextRequest) {
   try {
     const { email, password } = await req.json();
+    const { user, token } = await loginUser({ email, password });
 
-    const { user, token } = await loginUserAction({ email, password });
-
-    // Crée une réponse vide
     const res = NextResponse.json({ user });
-
-    res.cookies.set({
-      name: "auth_token",
-      value: token,
-      httpOnly: true,
-      path: "/",
-      secure: false,
-      sameSite: "lax",
-      maxAge: 60 * 60 * 24 * 7,
-    });
-
+    res.cookies.set(AUTH_COOKIE, token, authCookieOptions);
     return res;
-  } catch (err: any) {
+  } catch (err) {
     return NextResponse.json(
-      { error: err.message || "Erreur serveur" },
+      { error: (err as Error).message || "Erreur serveur" },
       { status: 400 }
     );
   }

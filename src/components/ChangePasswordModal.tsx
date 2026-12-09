@@ -1,131 +1,92 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { FormEvent, useState } from "react";
 import { updatePasswordAction } from "@/app/actions/users/updatePasswordAction";
-import ApiMessage from "@/components/ApiMessage";
-import { ApiResponse } from "@/types";
+import Modal from "@/components/ui/Modal";
+import FormError from "@/components/ui/FormError";
 
-export default function ChangePasswordModal({
-  onClose,
-}: {
+type Props = {
   onClose: () => void;
-}) {
+  onSuccess: () => void;
+};
+
+export default function ChangePasswordModal({ onClose, onSuccess }: Props) {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const [apiResponse, setApiResponse] = useState<ApiResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const modalRef = useRef<HTMLDivElement | null>(null);
-  const firstInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Focus initial sur le premier champ
-  useEffect(() => {
-    firstInputRef.current?.focus();
-  }, []);
-
-  // Fermer avec "ESC"
-  useEffect(() => {
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleEsc);
-    return () => window.removeEventListener("keydown", handleEsc);
-  }, [onClose]);
-
-  const handleSubmit = async () => {
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
     try {
       await updatePasswordAction({ currentPassword, newPassword });
-
-      setApiResponse({
-        success: true,
-        message: "Mot de passe mis à jour !",
-      });
-
-      setTimeout(() => onClose(), 1000);
-    } catch (err: any) {
-      setApiResponse({
-        success: false,
-        message: "Erreur lors du changement de mot de passe",
-        error: err.message,
-      });
+      onSuccess();
+      onClose();
+    } catch (err) {
+      setError((err as Error)?.message || "Erreur lors du changement de mot de passe");
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <>
-      <ApiMessage response={apiResponse} />
-
-      {/* BACKDROP ACCESSIBLE */}
-      <div
-        className="fixed inset-0 bg-black/40 flex items-center justify-center z-50"
-        role="presentation"
-        aria-hidden="false"
-      >
-        {/* MODAL ACCESSIBLE */}
-        <div
-          ref={modalRef}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="changePasswordTitle"
-          className="bg-white p-8 rounded-lg shadow-lg w-[400px] max-w-[90%] outline-none"
-          tabIndex={-1}
-        >
-          <h2 id="changePasswordTitle" className="text-xl font-semibold mb-6">
-            Changer le mot de passe
-          </h2>
-
-          <div className="flex flex-col gap-4">
-            <div>
-              <label
-                htmlFor="currentPassword"
-                className="small-text mb-1 block"
-              >
-                Mot de passe actuel
-              </label>
-              <input
-                ref={firstInputRef}
-                id="currentPassword"
-                type="password"
-                className="w-full px-4 py-2 border rounded-lg"
-                aria-required="true"
-                aria-label="Mot de passe actuel"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="newPassword" className="small-text mb-1 block">
-                Nouveau mot de passe
-              </label>
-              <input
-                id="newPassword"
-                type="password"
-                className="w-full px-4 py-2 border rounded-lg"
-                aria-required="true"
-                aria-label="Nouveau mot de passe"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-              />
-            </div>
-
-            <button
-              onClick={handleSubmit}
-              className="bg-black text-white py-2 rounded-lg hover:bg-[#1c1c1c] focus:outline-none focus:ring-2 focus:ring-black"
-              aria-label="Modifier le mot de passe"
-            >
-              Modifier le mot de passe
-            </button>
-
-            <button
-              onClick={onClose}
-              className="mt-2 text-center text-sm underline text-gray-500 hover:text-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-400"
-              aria-label="Fermer la fenêtre de changement de mot de passe"
-            >
-              Annuler
-            </button>
-          </div>
+    <Modal isOpen onClose={onClose} title="Changer le mot de passe" className="max-w-[400px]">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        <div>
+          <label htmlFor="currentPassword" className="small-text mb-1 block">
+            Mot de passe actuel
+          </label>
+          <input
+            id="currentPassword"
+            type="password"
+            autoComplete="current-password"
+            className="w-full rounded-lg border border-gray-300 px-4 py-2"
+            required
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+          />
         </div>
-      </div>
-    </>
+
+        <div>
+          <label htmlFor="newPassword" className="small-text mb-1 block">
+            Nouveau mot de passe
+          </label>
+          <input
+            id="newPassword"
+            type="password"
+            autoComplete="new-password"
+            aria-describedby="newPassword-hint"
+            className="w-full rounded-lg border border-gray-300 px-4 py-2"
+            required
+            minLength={8}
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+          />
+          <p id="newPassword-hint" className="mt-1 text-xs text-gray-700">
+            8 caractères minimum, avec une majuscule, une minuscule et un chiffre.
+          </p>
+        </div>
+
+        <FormError message={error} />
+
+        <button
+          type="submit"
+          disabled={loading}
+          aria-busy={loading}
+          className="rounded-lg bg-black py-2 text-white hover:bg-gray-800 disabled:bg-gray-500"
+        >
+          {loading ? "Modification…" : "Modifier le mot de passe"}
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          className="text-center text-sm text-gray-700 underline hover:text-black"
+        >
+          Annuler
+        </button>
+      </form>
+    </Modal>
   );
 }

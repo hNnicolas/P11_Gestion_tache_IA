@@ -1,789 +1,413 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import Link from "next/link";
 import Image from "next/image";
 import CreateTaskModal from "@/components/modals/CreateTaskModal";
 import EditProjectModal from "@/components/modals/EditProjectModal";
+import EditTaskModal from "@/components/modals/EditTaskModal";
 import CreateTaskModalWithIA from "@/components/modals/CreateTaskModalWithIA";
-import { createTaskWithIAClient } from "@/app/actions/tasks/createTaskWithIAClient";
-import { searchTasksAction } from "@/app/actions/tasks/searchTasksAction";
+import Comments from "@/components/Comment";
+import ApiMessage from "@/components/ApiMessage";
+import StatusBadge, { getInitials } from "@/components/ui/StatusBadge";
 import { deleteTaskAction } from "@/app/actions/tasks/deleteTaskAction";
 import {
   getAllUsersAction,
   UserForClient,
 } from "@/app/actions/users/getAllUsersAction";
-import Comments from "@/components/Comment";
-import { eventBus } from "@/lib/eventBus";
+import type { ProjectDetails } from "@/app/actions/users/getProfileAction";
+import { STATUS_LABELS, type ApiResponse, type ITask, type TaskStatus } from "@/types";
 
-type Task = {
-  id: string;
-  title: string;
-  description?: string;
-  dueDate?: string | number;
-  status: "A faire" | "En cours" | "Terminées";
-  assignees?: { user: { id: string; name: string } }[];
-  comments?: { id: string; author: { name: string }; content: string }[];
-};
+type ProjectTask = Omit<ITask, "project">;
 
-export default function SingleProjectClient({ project }: { project: any }) {
-  const router = useRouter();
-  const [allUsers, setAllUsers] = useState<UserForClient[]>([]);
-  const [tasks, setTasks] = useState<Task[]>(project.tasks);
+const FILTERS: (TaskStatus | "ALL")[] = ["ALL", "TODO", "IN_PROGRESS", "DONE"];
+
+const normalize = (s: string) =>
+  s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+
+export default function SingleProjectClient({ project }: { project: ProjectDetails }) {
   const [currentProject, setCurrentProject] = useState(project);
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-  const [isIAModalOpen, setIsIAModalOpen] = useState(false);
-  const [activeStatus, setActiveStatus] = useState("A faire");
-  const [showStatusDropdown, setShowStatusDropdown] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [tasks, setTasks] = useState<ProjectTask[]>(() =>
+    project.tasks.map((t) => ({
+      ...t,
+      status: t.status as TaskStatus,
+      priority: t.priority as ITask["priority"],
+    }))
+  );
+  const [allUsers, setAllUsers] = useState<UserForClient[]>([]);
+  const [statusFilter, setStatusFilter] = useState<TaskStatus | "ALL">("ALL");
+  const [query, setQuery] = useState("");
+  const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
+  const [modal, setModal] = useState<"create" | "ia" | "edit-project" | null>(null);
+  const [editingTask, setEditingTask] = useState<ProjectTask | null>(null);
+  const [apiResponse, setApiResponse] = useState<ApiResponse | null>(null);
 
-  const [expandedComments, setExpandedComments] = useState<
-    Record<string, boolean>
-  >({});
+  const { currentUser, userRole } = project;
+  const canEditProject = userRole === "OWNER" || userRole === "ADMIN";
+  const canEditTasks = userRole === "OWNER" || userRole === "CONTRIBUTOR";
 
-  const currentUser = {
-    id: project.currentUserId || project.owner.id,
-    name: project.owner.name,
-    email: project.owner.email || "",
-  };
-
-  // Callback pour récupérer la tâche générée par IA
-  const handleTaskCreatedByIA = async (prompt: string) => {
-    try {
-      const response = await createTaskWithIAClient(prompt);
-
-      if (!response.success || !response.data?.task) {
-        console.error(
-          "Erreur création tâche IA :",
-          response.message,
-          response.error
-        );
-        return;
-      }
-
-      // Récupère la tâche générée
-      const taskFromIA = response.data.task;
-
-      // Normalisation
-      const normalizedTask: Task = {
-        id: taskFromIA.id,
-        title: taskFromIA.title,
-        description: taskFromIA.description || "",
-        status: "A faire",
-        assignees:
-          taskFromIA.assignees?.map((assignee) => ({
-            user: {
-              id: assignee.user.id,
-              name: assignee.user.name || "Unknown",
-            },
-          })) ?? [],
-        comments:
-          taskFromIA.comments?.map((comment) => ({
-            id: comment.id,
-            author: { name: comment.authorId },
-            content: comment.content,
-          })) ?? [],
-      };
-
-      setTasks((prev) => [normalizedTask, ...prev]);
-      setIsIAModalOpen(false);
-    } catch (err) {
-      console.error("Erreur création tâche IA :", err);
-    }
-  };
-
-  const getInitials = (name: string) => {
-    if (!name) return "";
-    const parts = name.trim().split(" ");
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-    return (parts[0][0] + parts[1][0]).toUpperCase();
-  };
-
-  const statusOptions = ["A faire", "En cours", "Terminées"];
-  const statusColors: Record<
-    string,
-    { bg: string; text: string; label: string }
-  > = {
-    TODO: {
-      bg: "var(--color-tag1-bg)",
-      text: "var(--color-tag1)",
-      label: "A faire",
-    },
-    IN_PROGRESS: {
-      bg: "var(--color-tag2-bg)",
-      text: "var(--color-tag2)",
-      label: "En cours",
-    },
-    DONE: {
-      bg: "var(--color-tag3-bg)",
-      text: "var(--color-tag3)",
-      label: "Terminées",
-    },
-  };
-
-  const mapDisplayToKey = (displayStatus: string) => {
-    switch (displayStatus) {
-      case "A faire":
-        return "TODO";
-      case "En cours":
-        return "IN_PROGRESS";
-      case "Terminées":
-        return "DONE";
-      default:
-        return "TODO";
-    }
-  };
-
-  // Mapping des statuts DB -> statusColors keys
-  const normalizeStatusKey = (status: string) => {
-    switch (status) {
-      case "TODO":
-      case "A faire":
-        return "TODO";
-
-      case "IN_PROGRESS":
-      case "En cours":
-        return "IN_PROGRESS";
-
-      case "DONE":
-      case "Terminées":
-        return "DONE";
-
-      default:
-        return "TODO";
-    }
-  };
-
-  const toggleComments = (taskId: string) => {
-    setExpandedComments((prev) => ({ ...prev, [taskId]: !prev[taskId] }));
-  };
-
-  const handleSearchTasks = async () => {
-    const result = await searchTasksAction(searchQuery);
-    if (result.success) {
-      console.log("[handleSearchTasks] Résultats :", result.tasks);
-
-      const normalizedTasks: Task[] = result.tasks.map((t: any) => ({
-        id: t.id,
-        title: t.title,
-        description: t.description ?? undefined,
-        status: t.status as Task["status"],
-        dueDate: t.dueDate ? new Date(t.dueDate).getTime() : undefined,
-        assignees: t.assignees ?? [],
-        comments: t.comments ?? [],
-      }));
-
-      setTasks((prevTasks) => {
-        const tasksMap = new Map<string, Task>();
-
-        // Pace les tâches du résultat de recherche
-        normalizedTasks.forEach((t) => tasksMap.set(t.id, t));
-
-        prevTasks.forEach((t) => {
-          if (!tasksMap.has(t.id)) tasksMap.set(t.id, t);
-        });
-
-        // Retourne la liste en conservant l'ordre : recherches en premier
-        return Array.from(tasksMap.values());
-      });
-
-      setSearchResults(normalizedTasks);
-      setSearchQuery("");
-    } else {
-      alert(result.message);
-    }
-  };
+  const members = [
+    { id: currentProject.owner.id, name: currentProject.owner.name },
+    ...currentProject.members.map((m) => ({ id: m.user.id, name: m.user.name })),
+  ];
 
   useEffect(() => {
-    async function fetchUsers() {
-      const users = await getAllUsersAction();
-      setAllUsers(users);
+    if (modal === "edit-project" && allUsers.length === 0) {
+      getAllUsersAction().then(setAllUsers);
     }
-    fetchUsers();
-  }, []);
+  }, [modal, allUsers.length]);
 
-  useEffect(() => {
-    // Lorsqu'une tâche est créée depuis la modale IA
-    const onCreated = (task: any) => {
-      setTasks((prev) => [task, ...prev]);
-    };
+  const q = normalize(query.trim());
+  const visibleTasks = tasks.filter(
+    (t) =>
+      (statusFilter === "ALL" || t.status === statusFilter) &&
+      (!q || normalize(`${t.title} ${t.description ?? ""}`).includes(q))
+  );
 
-    // Lorsqu'une tâche est modifiée
-    const onUpdated = (updated: any) => {
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === updated.id
-            ? {
-                ...t,
-                ...updated,
-                status: updated.statusLabel ?? t.status,
-              }
-            : t
-        )
-      );
-    };
+  const toEditableTask = (task: ProjectTask): ITask => ({
+    ...task,
+    project: {
+      id: currentProject.id,
+      name: currentProject.name,
+      description: currentProject.description,
+      ownerId: currentProject.owner.id,
+      members,
+    },
+  });
 
-    // Lorsqu'une tâche est supprimée
-    const onDeleted = ({ id }: { id: string }) => {
-      setTasks((prev) => prev.filter((t) => t.id !== id));
-    };
+  const handleDeleteTask = async (task: ProjectTask) => {
+    if (!window.confirm(`Supprimer la tâche « ${task.title} » ?`)) return;
 
-    eventBus.on("taskCreated", onCreated);
-    eventBus.on("taskUpdated", onUpdated);
-    eventBus.on("taskDeleted", onDeleted);
-
-    return () => {
-      eventBus.off("taskCreated", onCreated);
-      eventBus.off("taskUpdated", onUpdated);
-      eventBus.off("taskDeleted", onDeleted);
-    };
-  }, []);
+    const result = await deleteTaskAction(project.id, task.id);
+    if (result.success) setTasks((prev) => prev.filter((t) => t.id !== task.id));
+    setApiResponse({ success: result.success, message: result.message });
+  };
 
   return (
-    <main
-      className="w-full bg-[#F9FAFB] min-h-screen font-(--font-primary)"
-      role="main"
-      aria-label={`Page du projet ${project.name}`}
-    >
-      <div className="max-w-[1650px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        <header
-          className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4"
-          aria-label="En-tête du projet"
-        >
-          <div className="flex items-center gap-3 w-full md:w-auto">
-            <button
-              onClick={() => router.push("/dashboard")}
-              className="p-2 rounded-full hover:bg-(--color-button-hover) focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-(--color-principal) transition"
-              aria-label="Revenir au tableau de bord"
-            >
-              <Image
-                src="/images/icons/button-preview.png"
-                alt="Retour"
-                width={50}
-                height={50}
-              />
-            </button>
-            <div>
-              <h1
-                className="text-(--color-text) text-2xl font-bold flex items-center gap-2"
-                tabIndex={0}
-                aria-label={`Nom du projet: ${currentProject.name}`}
-              >
-                {currentProject.name}
+    <div className="mx-auto max-w-[1650px] px-4 py-6 sm:px-6 lg:px-8">
+      <div className="mb-6 flex flex-col items-start justify-between gap-4 md:flex-row md:items-center">
+        <div className="flex w-full items-center gap-3 md:w-auto">
+          <Link
+            href="/projects"
+            className="shrink-0 rounded-full p-1 hover:bg-gray-100"
+          >
+            <Image src="/images/icons/button-preview.png" alt="Retour aux projets" width={50} height={50} />
+          </Link>
+          <div>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-2xl font-bold">{currentProject.name}</h1>
+              {canEditProject && (
                 <button
-                  onClick={() => setIsEditModalOpen(true)}
-                  className="text-(--color-principal) hover:underline text-sm font-medium focus:outline-none focus:ring-1 focus:ring-(--color-principal) rounded-sm"
-                  aria-label={`Modifier le projet ${currentProject.name}`}
+                  type="button"
+                  onClick={() => setModal("edit-project")}
+                  className="rounded-sm text-sm font-medium text-(--color-principal) underline-offset-2 hover:underline"
                 >
-                  Modifier
+                  Modifier<span className="sr-only"> le projet</span>
                 </button>
-              </h1>
-
-              <p
-                className="text-sm md:text-base mt-1"
-                style={{ color: "var(--color-sous-texte)" }}
-                tabIndex={0}
-                aria-label={`Description du projet: ${currentProject.description}`}
-              >
+              )}
+            </div>
+            {currentProject.description && (
+              <p className="mt-1 text-sm text-(--color-sous-texte) md:text-base">
                 {currentProject.description}
               </p>
-            </div>
+            )}
           </div>
+        </div>
 
+        {canEditTasks && (
           <div className="flex flex-wrap gap-3">
             <button
-              onClick={() => setIsCreateModalOpen(true)}
-              className="bg-black text-white px-4 py-2 rounded-[10px] text-sm font-medium hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-black"
-              aria-label="Créer une nouvelle tâche"
+              type="button"
+              onClick={() => setModal("create")}
+              className="rounded-[10px] bg-black px-4 py-2 text-sm font-medium text-white hover:bg-gray-800"
             >
               Créer une tâche
             </button>
             <button
-              onClick={() => setIsIAModalOpen(true)}
-              className="flex items-center gap-2 bg-(--color-principal) text-white px-3 py-2 rounded-[10px] text-sm font-medium hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-(--color-principal)"
-              aria-label="Fonctionnalité d’intelligence artificielle"
+              type="button"
+              onClick={() => setModal("ia")}
+              className="flex items-center gap-2 rounded-[10px] bg-(--color-principal) px-3 py-2 text-sm font-medium text-white hover:opacity-90"
             >
-              <Image
-                src="/images/icons/star.png"
-                width={14}
-                height={14}
-                alt="Étoile"
-                className="filter brightness-0 invert"
-              />
-              IA
+              <Image src="/images/icons/star.png" width={14} height={14} alt="" className="brightness-0 invert" />
+              Générer avec l&apos;IA
             </button>
           </div>
-        </header>
+        )}
+      </div>
 
-        <section
-          className="bg-[#F3F4F6] rounded-lg px-4 py-3 mb-6 flex flex-wrap items-center gap-3"
-          aria-label={`Contributeurs du projet ${project.name}`}
-          tabIndex={0}
-        >
-          <p
-            className="text-sm font-medium"
-            tabIndex={0}
-            aria-label={`Nombre de contributeurs: ${
-              currentProject.members.length + 1
-            }`}
-          >
-            Contributeurs {currentProject.members.length + 1}{" "}
-            <span className="text-(--color-text)">personnes</span>
-          </p>
-
-          <div className="flex flex-wrap gap-3 ml-auto" role="list">
-            <div
-              className="flex items-center gap-2"
-              role="listitem"
-              tabIndex={0}
-              aria-label={`Propriétaire du projet: ${currentProject.owner.name}`}
+      <section
+        aria-labelledby="contributors-title"
+        className="mb-6 flex flex-wrap items-center gap-3 rounded-lg bg-[#F3F4F6] px-4 py-3"
+      >
+        <h2 id="contributors-title" className="text-sm font-medium">
+          Contributeurs : {members.length} personne{members.length > 1 ? "s" : ""}
+        </h2>
+        <ul className="ml-auto flex flex-wrap gap-3">
+          <li className="flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#FFE8D9] font-semibold text-(--color-principal)"
             >
-              <div
-                className="w-8 h-8 flex items-center justify-center rounded-full font-semibold"
-                style={{
-                  backgroundColor: "#FFE8D9",
-                  color: "var(--color-principal)",
-                }}
-                tabIndex={0}
-                aria-label={`Initiales du propriétaire: ${getInitials(
-                  currentProject.owner.name
-                )}`}
-              >
-                {getInitials(currentProject.owner.name)}
-              </div>
+              {getInitials(currentProject.owner.name)}
+            </span>
+            <span className="rounded-full bg-[#FFE8D9] px-2 py-0.5 text-sm font-medium text-(--color-principal)">
+              {currentProject.owner.name} (propriétaire)
+            </span>
+          </li>
+          {currentProject.members.map((member) => (
+            <li key={member.user.id} className="flex items-center gap-2">
               <span
-                className="text-sm font-medium px-2 py-0.5 rounded-full"
-                style={{
-                  backgroundColor: "#FFE8D9",
-                  color: "var(--color-principal)",
-                }}
+                aria-hidden="true"
+                className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-[#E5E7EB] font-semibold text-gray-800"
               >
-                Propriétaire
+                {getInitials(member.user.name)}
               </span>
-            </div>
+              <span className="truncate rounded-[10px] bg-[#E5E7EB] px-2 py-0.5 text-sm">
+                {member.user.name}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
 
-            {currentProject.members.map((member: any) => (
-              <div
-                key={member.user.id}
-                className="flex items-center gap-2"
-                role="listitem"
-                tabIndex={0}
-                aria-label={`Contributeur: ${member.user.name}`}
-              >
-                <div
-                  className="w-8 h-8 flex items-center justify-center rounded-[10px] font-semibold"
-                  style={{ backgroundColor: "#E5E7EB", color: "#5F6062" }}
-                  tabIndex={0}
-                  aria-label={`Initiales du contributeur: ${getInitials(
-                    member.user.name
-                  )}`}
-                >
-                  {getInitials(member.user.name)}
-                </div>
-                <span
-                  className="text-sm truncate px-2 py-0.5 rounded"
-                  style={{
-                    backgroundColor: "var(--color-button-hover)",
-                    color: "var(--color-text)",
-                    borderRadius: "10px",
-                  }}
-                  tabIndex={0}
-                >
-                  {member.user.name}
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section
-          className="bg-white rounded-lg p-4 shadow-sm"
-          aria-label="Liste des tâches"
-        >
-          <div className="flex flex-col sm:flex-row justify-between items-center mb-4 gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-(--color-text)">
-                Tâches
-              </h2>
-              <p
-                className="text-sm"
-                style={{ color: "var(--color-sous-texte)" }}
-              >
-                Par ordre de priorité
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                className="flex items-center gap-2 bg-[#FFE8D9] text-(--color-principal) px-3 py-1.5 rounded-[5px] text-sm font-medium focus:outline-none focus:ring-1 focus:ring-(--color-principal)"
-                aria-pressed="true"
-              >
-                <Image
-                  src="/images/icons/icon-liste.png"
-                  width={14}
-                  height={14}
-                  alt=""
-                />
-                Liste
-              </button>
-
-              <button
-                className="flex items-center gap-2 bg-white py-1.5 rounded-[5px] text-sm font-medium"
-                style={{ color: "var(--color-principal)" }}
-                aria-label="Vue calendrier"
-              >
-                <Image
-                  src="/images/icons/icon-calendar.png"
-                  width={14}
-                  height={14}
-                  alt=""
-                />
-                Calendrier
-              </button>
-
-              {/* Statut dropdown */}
-              <div className="relative">
-                <button
-                  onClick={() => setShowStatusDropdown(!showStatusDropdown)}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-md text-sm font-medium text-(--color-sous-texte) bg-white border border-[#E5E7EB] focus:outline-none focus:ring-1 focus:ring-(--color-principal)"
-                  aria-haspopup="listbox"
-                  aria-expanded={showStatusDropdown}
-                >
-                  Statut
-                  <svg
-                    className={`w-4 h-4 transition-transform ${
-                      showStatusDropdown ? "rotate-180" : ""
-                    }`}
-                    fill="currentColor"
-                    viewBox="0 0 20 20"
-                  >
-                    <path
-                      fillRule="evenodd"
-                      d="M5.23 7.21a.75.75 0 011.06.02L10 11.584l3.71-4.354a.75.75 0 111.14.976l-4 4.7a.75.75 0 01-1.14 0l-4-4.7a.75.75 0 01.02-1.06z"
-                      clipRule="evenodd"
-                    />
-                  </svg>
-                </button>
-                {showStatusDropdown && (
-                  <ul
-                    className="absolute mt-1 bg-white rounded-[5px] shadow-lg z-10 w-full"
-                    role="listbox"
-                  >
-                    {statusOptions.map((status) => {
-                      const key = mapDisplayToKey(status);
-                      const colors = statusColors[key];
-
-                      return (
-                        <li
-                          key={status}
-                          className="px-3 py-1 cursor-pointer text-sm font-medium rounded-[5px] hover:opacity-80"
-                          style={{
-                            backgroundColor:
-                              activeStatus === status ? colors.bg : "white",
-                            color:
-                              activeStatus === status
-                                ? colors.text
-                                : "var(--color-text)",
-                          }}
-                          onClick={() => {
-                            setActiveStatus(status);
-                            setShowStatusDropdown(false);
-                          }}
-                          role="option"
-                          aria-selected={activeStatus === status}
-                        >
-                          {status}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-
-              {/* Recherche */}
-              <div className="flex items-center gap-2 bg-white border border-gray-200 rounded-[5px] px-3 py-1.5">
-                <input
-                  type="text"
-                  placeholder="Rechercher une tâche"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleSearchTasks();
-                  }}
-                  className="outline-none text-sm text-gray-600 bg-transparent w-32 sm:w-48"
-                  aria-label="Rechercher une tâche"
-                />
-
-                <Image
-                  src="/images/icons/search.png"
-                  width={14}
-                  height={14}
-                  alt="Icône de recherche"
-                  className="cursor-pointer"
-                  onClick={handleSearchTasks}
-                  tabIndex={0}
-                  role="button"
-                  aria-label="Lancer la recherche"
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      handleSearchTasks();
-                    }
-                  }}
-                />
-              </div>
-            </div>
+      <section aria-labelledby="tasks-title" className="rounded-lg bg-white p-4 shadow-sm">
+        <div className="mb-4 flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+          <div>
+            <h2 id="tasks-title" className="text-lg font-semibold">
+              Tâches
+            </h2>
+            <p className="text-sm text-(--color-sous-texte)">
+              {visibleTasks.length} sur {tasks.length}
+            </p>
           </div>
 
-          {/* Liste des tâches */}
-          <div className="flex flex-col gap-4">
-            {tasks.map((task: any) => {
-              return (
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-sm">
+              Statut
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as TaskStatus | "ALL")}
+                className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm"
+              >
+                {FILTERS.map((f) => (
+                  <option key={f} value={f}>
+                    {f === "ALL" ? "Tous" : STATUS_LABELS[f]}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <search className="flex items-center gap-2 rounded-[5px] border border-gray-300 bg-white px-3 py-1.5">
+              <label htmlFor="project-search" className="sr-only">
+                Rechercher une tâche
+              </label>
+              <input
+                id="project-search"
+                type="search"
+                placeholder="Rechercher une tâche"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="w-32 bg-transparent text-sm text-gray-800 sm:w-48"
+              />
+              <Image src="/images/icons/search.png" width={14} height={14} alt="" />
+            </search>
+          </div>
+        </div>
+
+        {tasks.length === 0 ? (
+          <p className="py-6 text-sm text-gray-700">
+            Aucune tâche dans ce projet. Créez-en une ou générez-en avec l&apos;IA.
+          </p>
+        ) : visibleTasks.length === 0 ? (
+          <p className="py-6 text-sm text-gray-700">Aucune tâche ne correspond aux filtres.</p>
+        ) : (
+          <ul className="flex flex-col gap-4">
+            {visibleTasks.map((task) => (
+              <li key={task.id}>
                 <article
-                  key={task.id}
-                  className="bg-white rounded-lg border border-gray-200 p-4 transition hover:shadow-md focus-within:ring-2 focus-within:ring-(--color-principal)"
-                  tabIndex={0}
                   aria-labelledby={`task-${task.id}`}
+                  className="rounded-lg border border-gray-200 bg-white p-4 transition hover:shadow-md"
                 >
-                  <header className="flex justify-between items-center">
-                    <div className="flex items-center gap-2">
-                      <h3
-                        id={`task-${task.id}`}
-                        className="font-semibold text-sm text-(--color-text)"
-                      >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 id={`task-${task.id}`} className="text-sm font-semibold">
                         {task.title}
                       </h3>
-                      <span
-                        className="text-xs px-2 py-0.5 rounded-full font-medium"
-                        style={{
-                          backgroundColor:
-                            statusColors[normalizeStatusKey(task.status)].bg,
-                          color:
-                            statusColors[normalizeStatusKey(task.status)].text,
-                        }}
-                      >
-                        {statusColors[normalizeStatusKey(task.status)].label}
-                      </span>
+                      <StatusBadge status={task.status} />
                     </div>
-                    <Image
-                      src="/images/icons/button-dot.png"
-                      width={50}
-                      height={50}
-                      alt="dot"
-                      className="ml-auto cursor-pointer"
-                      onClick={async () => {
-                        const confirmed = window.confirm(
-                          "Voulez-vous vraiment supprimer cette tâche ?"
-                        );
-
-                        if (!confirmed) return;
-
-                        try {
-                          const result = await deleteTaskAction(
-                            project.id,
-                            task.id
-                          );
-
-                          if (result.success) {
-                            setTasks((prev) =>
-                              prev.filter((t) => t.id !== task.id)
-                            );
-                            console.log(
-                              `Tâche ${task.id} supprimée avec succès`
-                            );
-                          } else {
-                            alert(
-                              result.message || "Erreur lors de la suppression"
-                            );
-                          }
-                        } catch (err: any) {
-                          console.error("Erreur deleteTaskAction :", err);
-                          alert(err.message || "Erreur lors de la suppression");
-                        }
-                      }}
-                    />
-                  </header>
-
-                  <p
-                    className="text-sm mt-1"
-                    style={{ color: "var(--color-sous-texte)" }}
-                  >
-                    {task.description}
-                  </p>
-
-                  {task.assignees?.length > 0 && (
-                    <div
-                      className="flex flex-wrap items-center gap-3 mt-3"
-                      aria-label="Contributeurs assignés"
-                    >
-                      <div className="mt-2 flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-medium text-[--color-sous-texte]">
-                          Assigné à :
-                        </span>
-                        {task.assignees.map((assignee: any) => (
-                          <div
-                            key={assignee.user.id}
-                            className="flex items-center gap-1 bg-gray-100 px-2 py-1 rounded-full"
-                          >
-                            <div
-                              className="w-6 h-6 flex items-center justify-center rounded-full font-semibold text-xs"
-                              style={{
-                                backgroundColor: "#E5E7EB",
-                                color: "#0F0F0F",
-                              }}
-                            >
-                              {getInitials(assignee.user.name)}
-                            </div>
-                            <span className="text-sm text-[--color-text]">
-                              {assignee.user.name}
-                            </span>
-                          </div>
-                        ))}
+                    {canEditTasks && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingTask(task)}
+                          className="rounded px-2 py-1 text-sm text-gray-800 hover:bg-gray-100"
+                        >
+                          Modifier<span className="sr-only"> la tâche « {task.title} »</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTask(task)}
+                          className="rounded px-2 py-1 text-sm text-red-700 hover:bg-red-50"
+                        >
+                          Supprimer<span className="sr-only"> la tâche « {task.title} »</span>
+                        </button>
                       </div>
+                    )}
+                  </div>
+
+                  {task.description && (
+                    <p className="mt-1 text-sm text-(--color-sous-texte)">{task.description}</p>
+                  )}
+
+                  {task.assignees.length > 0 && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-(--color-sous-texte)">
+                        Assigné à :
+                      </span>
+                      <ul className="flex flex-wrap gap-2">
+                        {task.assignees.map(({ user }) => (
+                          <li
+                            key={user.id}
+                            className="flex items-center gap-1 rounded-full bg-gray-100 px-2 py-1"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="flex h-6 w-6 items-center justify-center rounded-full bg-[#E5E7EB] text-xs font-semibold"
+                            >
+                              {getInitials(user.name)}
+                            </span>
+                            <span className="text-sm">{user.name}</span>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   )}
 
                   {task.dueDate && (
-                    <p
-                      className="text-sm mt-2"
-                      style={{ color: "var(--color-sous-texte)" }}
-                    >
-                      {(() => {
-                        const rawDate = task.dueDate;
-                        const parsedDate =
-                          typeof rawDate === "number"
-                            ? new Date(rawDate)
-                            : new Date(String(rawDate));
-
-                        const formattedDate = isNaN(parsedDate.getTime())
-                          ? "Date invalide"
-                          : parsedDate.toLocaleDateString("fr-FR", {
-                              day: "2-digit",
-                              month: "long",
-                            });
-
-                        return `Échéance : ${formattedDate}`;
-                      })()}
+                    <p className="mt-2 text-sm text-(--color-sous-texte)">
+                      Échéance :{" "}
+                      <time dateTime={new Date(task.dueDate).toISOString()}>
+                        {new Date(task.dueDate).toLocaleDateString("fr-FR", {
+                          day: "2-digit",
+                          month: "long",
+                          year: "numeric",
+                        })}
+                      </time>
                     </p>
                   )}
 
                   <hr className="my-3 border-gray-200" />
 
-                  <div className="mt-3">
-                    <button
-                      onClick={() => toggleComments(task.id)}
-                      aria-expanded={expandedComments[task.id] || false}
-                      aria-controls={`comments-panel-${task.id}`}
-                      id={`comments-toggle-${task.id}`}
-                      className="flex items-center justify-between w-full text-sm font-medium text-gray-600 hover:text-gray-800 
-             focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 rounded-md"
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedComments((prev) => ({ ...prev, [task.id]: !prev[task.id] }))
+                    }
+                    aria-expanded={!!expandedComments[task.id]}
+                    aria-controls={`comments-panel-${task.id}`}
+                    className="flex w-full items-center justify-between rounded-md text-sm font-medium text-gray-800"
+                  >
+                    Commentaires ({task.comments.length})
+                    <svg
+                      aria-hidden="true"
+                      className={`ml-2 h-4 w-4 transition-transform ${
+                        expandedComments[task.id] ? "rotate-180" : ""
+                      }`}
+                      fill="currentColor"
+                      viewBox="0 0 20 20"
                     >
-                      <span style={{ color: "#575757" }}>
-                        Commentaires ({task.comments?.length || 0})
-                      </span>
+                      <path
+                        fillRule="evenodd"
+                        d="M5.23 7.21a.75.75 0 011.06.02L10 11.584l3.71-4.354a.75.75 0 111.14.976l-4 4.7a.75.75 0 01-1.14 0l-4-4.7a.75.75 0 01.02-1.06z"
+                        clipRule="evenodd"
+                      />
+                    </svg>
+                  </button>
 
-                      <svg
-                        className={`w-4 h-4 ml-2 transition-transform ${
-                          expandedComments[task.id] ? "rotate-180" : ""
-                        }`}
-                        fill="currentColor"
-                        viewBox="0 0 20 20"
-                        aria-hidden="true"
-                      >
-                        <path
-                          fillRule="evenodd"
-                          d="M5.23 7.21a.75.75 0 011.06.02L10 11.584l3.71-4.354a.75.75 0 111.14.976l-4 4.7a.75.75 0 01-1.14 0l-4-4.7a.75.75 0 01.02-1.06z"
-                          clipRule="evenodd"
-                        />
-                      </svg>
-                    </button>
-
+                  <div id={`comments-panel-${task.id}`} hidden={!expandedComments[task.id]}>
                     {expandedComments[task.id] && (
-                      <div
-                        id={`comments-panel-${task.id}`}
-                        role="region"
-                        aria-labelledby={`comments-toggle-${task.id}`}
-                        className="mt-2"
-                      >
-                        <Comments
-                          initialComments={task.comments || []}
-                          taskId={task.id}
-                          projectId={project.id}
-                          currentUser={{
-                            userId: project.owner.id,
-                            name: project.owner.name,
-                          }}
-                          onNewComment={(comment) =>
-                            setTasks((prev) =>
-                              prev.map((t) =>
-                                t.id === task.id
-                                  ? {
-                                      ...t,
-                                      comments: [
-                                        ...(t.comments || []),
-                                        comment,
-                                      ],
-                                    }
-                                  : t
-                              )
-                            )
-                          }
-                        />
-                      </div>
+                      <Comments
+                        initialComments={task.comments}
+                        projectId={project.id}
+                        taskId={task.id}
+                        currentUser={{ userId: currentUser.id, name: currentUser.name }}
+                        onCommentsChange={(comments) =>
+                          setTasks((prev) =>
+                            prev.map((t) => (t.id === task.id ? { ...t, comments } : t))
+                          )
+                        }
+                      />
                     )}
                   </div>
                 </article>
-              );
-            })}
-          </div>
-        </section>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
-        {/* === MODALES === */}
-        <CreateTaskModal
-          isOpen={isCreateModalOpen}
-          setIsOpen={setIsCreateModalOpen}
-          project={project}
-          allUsers={allUsers}
-          currentUserId={project.currentUserId || project.owner.id}
-          onTaskCreated={(newTask: any) => {
-            const taskWithColors = {
-              ...newTask,
-              comments: newTask.comments ?? [],
-              bgColor: newTask.color,
-              textColor: newTask.text,
-            };
+      <CreateTaskModal
+        isOpen={modal === "create"}
+        setIsOpen={(open) => setModal(open ? "create" : null)}
+        projectId={project.id}
+        ownerId={currentProject.owner.id}
+        members={members}
+        onTaskCreated={(task) => {
+          setTasks((prev) => [
+            {
+              ...task,
+              status: task.status as TaskStatus,
+              priority: task.priority as ITask["priority"],
+            },
+            ...prev,
+          ]);
+          setApiResponse({ success: true, message: "Tâche créée" });
+        }}
+      />
 
-            setTasks((prev) => [taskWithColors, ...prev]);
+      <CreateTaskModalWithIA
+        isOpen={modal === "ia"}
+        setIsOpen={(open) => setModal(open ? "ia" : null)}
+        projectId={project.id}
+        onTasksCreated={(created) => {
+          setTasks((prev) => [...(created as ProjectTask[]), ...prev]);
+          setApiResponse({
+            success: true,
+            message: `${created.length} tâche(s) ajoutée(s)`,
+          });
+        }}
+      />
 
-            window.dispatchEvent(
-              new CustomEvent("taskCreated", { detail: taskWithColors })
-            );
-          }}
-        />
-
+      {modal === "edit-project" && (
         <EditProjectModal
-          isOpen={isEditModalOpen}
-          setIsOpen={setIsEditModalOpen}
           project={currentProject}
           allUsers={allUsers}
-          onUpdate={(res) => {
-            console.log("Updated project:", res.updatedProject);
-            setCurrentProject(res.updatedProject);
+          onClose={() => setModal(null)}
+          onUpdate={(updated) => {
+            setCurrentProject((prev) => ({ ...prev, ...updated }));
+            setApiResponse({ success: true, message: "Projet mis à jour" });
           }}
         />
+      )}
 
-        {isIAModalOpen && (
-          <CreateTaskModalWithIA
-            isOpen={isIAModalOpen}
-            setIsOpen={setIsIAModalOpen}
-            projectId={project.id}
-            user={currentUser}
-            onTaskCreated={handleTaskCreatedByIA}
-          />
-        )}
-      </div>
-    </main>
+      {editingTask && (
+        <EditTaskModal
+          task={toEditableTask(editingTask)}
+          onClose={() => setEditingTask(null)}
+          onTaskUpdated={(updated) => {
+            setTasks((prev) =>
+              prev.map((t) => {
+                if (t.id !== updated.id) return t;
+                const { project: _project, ...rest } = updated;
+                return rest;
+              })
+            );
+            setApiResponse({ success: true, message: "Tâche mise à jour" });
+          }}
+        />
+      )}
+
+      <ApiMessage response={apiResponse} />
+    </div>
   );
 }

@@ -1,22 +1,18 @@
-// app/projects/[id]/page.tsx
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { getProjectByIdAction } from "@/app/actions/users/getProfileAction";
 import SingleProjectClient from "./SingleProjectClient";
 
-export default async function SingleProjectPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  const { id } = await params;
-  const project = await getProjectByIdAction(id);
+type Props = { params: Promise<{ id: string }> };
 
-  if (!project) {
-    return (
-      <div className="max-w-7xl mx-auto px-8 py-6">
-        <p className="text-red-500">Projet introuvable</p>
-      </div>
-    );
-  }
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const project = await getProjectByIdAction((await params).id);
+  return { title: project?.name ?? "Projet introuvable" };
+}
+
+export default async function SingleProjectPage({ params }: Props) {
+  const project = await getProjectByIdAction((await params).id);
+  if (!project) notFound();
 
   return <SingleProjectClient project={project} />;
 }

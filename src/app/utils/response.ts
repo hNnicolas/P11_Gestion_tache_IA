@@ -1,4 +1,4 @@
-export interface ApiResponse<T = any> {
+export interface ApiResponse<T = unknown> {
   success: boolean;
   message: string;
   data?: T;
@@ -23,7 +23,7 @@ export const sendError = (
   message: string,
   error?: string,
   statusCode: number = 400
-): ApiResponse => {
+): ApiResponse<never> => {
   return {
     success: false,
     message,
@@ -35,13 +35,12 @@ export const sendError = (
 // ---- Erreur de validation ----
 export const sendValidationError = (
   message: string,
-  errors: any[]
-): ApiResponse => {
+  errors: { message: string }[]
+): ApiResponse<never> => {
   return {
     success: false,
-    message,
+    message: errors.map((e) => e.message).join("\n") || message,
     error: "Validation failed",
-    data: { errors },
     statusCode: 400,
   };
 };
@@ -49,7 +48,7 @@ export const sendValidationError = (
 export const sendServerError = (
   message: string = "Erreur interne du serveur",
   error?: string
-): ApiResponse => {
+): ApiResponse<never> => {
   return {
     success: false,
     message,
@@ -60,7 +59,7 @@ export const sendServerError = (
 
 export const sendAuthError = (
   message: string = "Non autorisé"
-): ApiResponse => {
+): ApiResponse<never> => {
   return {
     success: false,
     message,

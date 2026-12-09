@@ -1,11 +1,10 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { hasProjectAccess, canModifyTasks } from "@/app/utils/permissions";
+import { canModifyTasks } from "@/app/utils/permissions";
 import { validateUpdateTaskData } from "@/app/utils/validation";
 import { updateTaskAssignments } from "@/app/utils/taskAssigments";
-import { getUser } from "@/app/actions/users/user";
-
+import { getSession } from "@/app/utils/auth";
 import {
   sendSuccess,
   sendError,
@@ -13,15 +12,18 @@ import {
   sendServerError,
   sendAuthError,
 } from "@/app/utils/response";
+import type { TaskPriority, TaskStatus } from "@/types";
 
 export type UpdateTaskInput = {
   title?: string;
   description?: string;
-  status?: "TODO" | "IN_PROGRESS" | "DONE" | "CANCELLED";
-  priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+  status?: TaskStatus;
+  priority?: TaskPriority;
   dueDate?: string;
   assigneeIds?: string[];
 };
+
+const userSelect = { id: true, name: true, email: true } as const;
 
 export const updateTaskAction = async (
   projectId: string,
@@ -29,15 +31,10 @@ export const updateTaskAction = async (
   data: UpdateTaskInput
 ) => {
   try {
-    const user = await getUser();
-    if (!user?.id) return sendAuthError("Utilisateur non authentifié");
-    const userId = user.id;
+    const session = await getSession();
+    if (!session) return sendAuthError("Utilisateur non authentifié");
 
-    const access = await hasProjectAccess(userId, projectId);
-    if (!access) return sendError("Accès refusé au projet");
-
-    const modify = await canModifyTasks(userId, projectId);
-    if (!modify)
+    if (!(await canModifyTasks(session.userId, projectId)))
       return sendError(
         "Vous n'avez pas les permissions pour modifier la tâche",
         undefined,
@@ -52,126 +49,59 @@ export const updateTaskAction = async (
       );
     }
 
-    const task = await prisma.task.findUnique({
-      where: { id: taskId },
-      include: { assignees: true },
+    const task = await prisma.task.findFirst({
+      where: { id: taskId, projectId },
+      select: { id: true },
     });
-    if (!task || task.projectId !== projectId) {
-      return sendError("Tâche introuvable", undefined, 404);
-    }
+    if (!task) return sendError("Tâche introuvable", undefined, 404);
 
     if (data.assigneeIds !== undefined) {
       const projectInfo = await prisma.project.findUnique({
         where: { id: projectId },
-        select: {
-          ownerId: true,
-          members: { select: { userId: true } },
-        },
+        select: { ownerId: true, members: { select: { userId: true } } },
       });
-
       if (!projectInfo) return sendError("Projet introuvable", undefined, 404);
 
-      const projectMemberIds = [
+      const memberIds = new Set([
         projectInfo.ownerId,
         ...projectInfo.members.map((m) => m.userId),
-      ];
-
-      const currentAssignees = task.assignees.map((a) => a.userId);
-
-      const newAssignees = data.assigneeIds;
-
-      for (const userId of newAssignees) {
-        if (!projectMemberIds.includes(userId)) {
-          console.log(`➡ Ajout du contributeur ${userId} au projet`);
-
-          await prisma.projectMember.create({
-            data: {
-              userId,
-              projectId,
-              role: "CONTRIBUTOR",
-            },
-          });
-
-          projectMemberIds.push(userId);
-        }
-      }
-
-      const removed = currentAssignees.filter(
-        (id) => !newAssignees.includes(id)
-      );
-
-      for (const userId of removed) {
-        console.log(
-          `➡ Suppression du contributeur ${userId} du projet (optionnel)`
-        );
-
-        await prisma.projectMember.deleteMany({
-          where: {
-            userId,
-            projectId,
-          },
-        });
-      }
-
-      await updateTaskAssignments(taskId, data.assigneeIds);
+      ]);
+      const assigneeIds = data.assigneeIds.filter((id) => memberIds.has(id));
+      await updateTaskAssignments(taskId, assigneeIds);
     }
 
-    const updatePayload: any = {};
-    if (data.title !== undefined) updatePayload.title = data.title.trim();
-    if (data.description !== undefined)
-      updatePayload.description = data.description?.trim() || "";
-    if (data.status !== undefined) updatePayload.status = data.status;
-    if (data.priority !== undefined) updatePayload.priority = data.priority;
-    if (data.dueDate !== undefined)
-      updatePayload.dueDate = data.dueDate ? new Date(data.dueDate) : null;
-
-    await prisma.task.update({
+    const fullTask = await prisma.task.update({
       where: { id: taskId },
-      data: updatePayload,
-    });
-
-    if (data.assigneeIds !== undefined) {
-      await updateTaskAssignments(taskId, data.assigneeIds);
-    }
-
-    const fullTask = await prisma.task.findUnique({
-      where: { id: taskId },
+      data: {
+        title: data.title?.trim(),
+        description:
+          data.description !== undefined ? data.description.trim() : undefined,
+        status: data.status,
+        priority: data.priority,
+        dueDate:
+          data.dueDate !== undefined
+            ? data.dueDate
+              ? new Date(data.dueDate)
+              : null
+            : undefined,
+      },
       include: {
-        project: true,
-        creator: true,
-        assignees: { include: { user: true } },
-        comments: { include: { author: true }, orderBy: { createdAt: "asc" } },
+        project: { select: { id: true, name: true, description: true } },
+        assignees: { include: { user: { select: userSelect } } },
+        comments: {
+          include: { author: { select: { id: true, name: true } } },
+          orderBy: { createdAt: "asc" },
+        },
       },
     });
 
-    if (!fullTask) return sendServerError("Erreur lors du rechargement");
-
-    console.log(
-      `[TASK UPDATE SUCCESS] taskId=${taskId} projectId=${projectId}`
-    );
-
-    const mapDBStatusToFrontend = (status: string) => {
-      switch (status) {
-        case "TODO":
-          return "A faire";
-        case "IN_PROGRESS":
-          return "En cours";
-        case "DONE":
-          return "Terminées";
-        default:
-          return "A faire";
-      }
-    };
-
     return sendSuccess("Tâche mise à jour avec succès", {
       ...fullTask,
-      description: fullTask.description || "",
-      status: fullTask.status,
-      statusLabel: mapDBStatusToFrontend(fullTask.status),
-      priority: fullTask.priority || "LOW",
+      status: fullTask.status as TaskStatus,
+      priority: fullTask.priority as TaskPriority,
     });
-  } catch (err: any) {
+  } catch (err) {
     console.error("[ERROR updateTaskAction]", err);
-    return sendServerError("Erreur serveur", err.message);
+    return sendServerError("Erreur serveur");
   }
 };

@@ -1,16 +1,16 @@
-"use server";
-
 import { NextRequest, NextResponse } from "next/server";
-import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
-import { callMistral, normalizeMistralContent } from "@/lib/mistral";
-import { verifyToken } from "@/app/utils/auth";
+import { callMistral } from "@/lib/mistral";
+import { getSession } from "@/app/utils/auth";
+import { canCreateTasks } from "@/app/utils/permissions";
+
+export const maxDuration = 60;
+
+const MODELS = ["mistral-small-latest", "open-mistral-nemo"];
+const MAX_PROMPT_LENGTH = 1000;
 
 function parseGeneratedIntoTasks(generated: string) {
-  const lines = generated
-    .split("\n")
-    .map((l) => l.replace(/\r/g, "").trimEnd());
-  const joined = lines.join("\n");
+  const joined = generated.replace(/\r/g, "").trim();
 
   let blocks = joined
     .split(/\n-{3,}\n/)
@@ -32,37 +32,42 @@ function parseGeneratedIntoTasks(generated: string) {
     if (numbered.length > 1) blocks = numbered;
   }
 
-  const tasks = blocks.map((block) => {
+  return blocks.map((block) => {
     const [first, ...restLines] = block.split("\n");
     const title =
       first
         ?.trim()
         .replace(/^[-\d.)\s]+/, "")
+        .replace(/[*#]/g, "")
         .slice(0, 80) || "Tâche IA";
-    const description = restLines.join("\n").trim();
-    return { title, description };
+    return { title, description: restLines.join("\n").trim() };
   });
-
-  return tasks;
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json().catch(() => null);
-    if (!body || typeof body !== "object") {
+    const session = await getSession();
+    if (!session)
       return NextResponse.json(
-        { success: false, message: "Body JSON attendu" },
-        { status: 400 }
+        { success: false, message: "Non authentifié" },
+        { status: 401 }
       );
-    }
 
-    const { prompt, projectId } = body as {
-      prompt?: string;
-      projectId?: string;
-    };
-    if (!prompt || !prompt.trim())
+    const body = await req.json().catch(() => null);
+    const prompt = String(body?.prompt ?? "").trim();
+    const projectId = String(body?.projectId ?? "");
+
+    if (!prompt)
       return NextResponse.json(
         { success: false, message: "Prompt manquant" },
+        { status: 400 }
+      );
+    if (prompt.length > MAX_PROMPT_LENGTH)
+      return NextResponse.json(
+        {
+          success: false,
+          message: `Le prompt ne doit pas dépasser ${MAX_PROMPT_LENGTH} caractères`,
+        },
         { status: 400 }
       );
     if (!projectId)
@@ -71,35 +76,7 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
 
-    const cookieStore = cookies();
-    const token = (await cookieStore).get("auth_token")?.value;
-    if (!token)
-      return NextResponse.json(
-        { success: false, message: "Non authentifié" },
-        { status: 401 }
-      );
-
-    const decoded = await verifyToken(token);
-    if (!decoded)
-      return NextResponse.json(
-        { success: false, message: "Token invalide" },
-        { status: 401 }
-      );
-
-    const project = await prisma.project.findUnique({
-      where: { id: projectId },
-    });
-    if (!project)
-      return NextResponse.json(
-        { success: false, message: "Projet introuvable" },
-        { status: 404 }
-      );
-
-    const userId = (decoded as any).userId || (decoded as any).id;
-    const membership = await prisma.projectMember.findFirst({
-      where: { projectId, userId },
-    });
-    if (!membership)
+    if (!(await canCreateTasks(session.userId, projectId)))
       return NextResponse.json(
         { success: false, message: "Accès refusé au projet" },
         { status: 403 }
@@ -109,109 +86,68 @@ export async function POST(req: NextRequest) {
       where: { projectId },
       select: { title: true, description: true },
       orderBy: { createdAt: "desc" },
-      take: 200,
+      take: 100,
     });
 
-    // Vérification locale exacte pour éviter les faux positifs
-    const isDuplicate = existing.some(
-      (t) => t.title.toLowerCase().trim() === prompt.toLowerCase().trim()
-    );
-    if (isDuplicate) {
-      return NextResponse.json(
-        { success: true, duplicate: true, message: "DOUBLON" },
-        { status: 200 }
-      );
+    const normalizedPrompt = prompt.toLowerCase();
+    if (existing.some((t) => t.title.toLowerCase().trim() === normalizedPrompt)) {
+      return NextResponse.json({
+        success: true,
+        duplicate: true,
+        message: "Cette tâche existe déjà dans le projet.",
+      });
     }
 
-    const contextLines = existing.map(
-      (t) =>
-        `- ${t.title}${
-          t.description ? `: ${t.description.replace(/\n/g, " ")}` : ""
-        }`
-    );
-    const context = contextLines.join("\n").slice(0, 4000);
-
-    const INSTRUCTIONS = [
-      "Génère de nouvelles tâches à partir du prompt.",
-      "Chaque tâche : Ligne 1 = titre (max 80 chars), lignes suivantes = description (pas de markdown).",
-      "Sépare les tâches par une ligne vide ou par '---'.",
-      "Ne réponds DOUBLON que si le titre correspond exactement à une tâche existante (cette vérification est déjà faite côté serveur).",
-    ].join("\n");
+    const context = existing
+      .map(
+        (t) =>
+          `- ${t.title}${
+            t.description ? `: ${t.description.replace(/\n/g, " ")}` : ""
+          }`
+      )
+      .join("\n")
+      .slice(0, 4000);
 
     const fullPrompt = [
-      "CONTEXTE :",
+      "CONTEXTE (tâches existantes du projet) :",
       context || "Aucune tâche existante.",
       "",
       "INSTRUCTIONS :",
-      INSTRUCTIONS,
+      "Génère de nouvelles tâches à partir de la demande, sans dupliquer les tâches existantes.",
+      "Chaque tâche : ligne 1 = titre (max 80 caractères), lignes suivantes = description (pas de markdown).",
+      "Sépare les tâches par une ligne vide.",
       "",
-      "PROMPT :",
+      "DEMANDE :",
       prompt,
     ].join("\n");
 
-    const MODELS = [
-      "mistral-small-latest",
-      "mistral-medium-latest",
-      "mistral-large-latest",
-      "open-mistral-nemo",
-    ];
-
-    let generated: string | null = null;
+    let generated = "";
     for (const model of MODELS) {
       try {
-        const out = await callMistral(model, fullPrompt, {
-          retries: 3,
-          timeoutMs: 20000,
-          maxPromptChars: 6000,
-        });
-        if (!out) continue;
-        const cleaned = await normalizeMistralContent(out);
-        if (cleaned.trim()) {
-          generated = cleaned;
-          console.log(`[IA] generated with ${model}`);
-          break;
-        }
-      } catch (err: any) {
-        console.warn(`[IA] model ${model} failed:`, err?.message || err);
+        generated = await callMistral(model, fullPrompt);
+        if (generated) break;
+      } catch (err) {
+        console.warn(`[IA] model ${model} failed:`, (err as Error)?.message);
       }
     }
 
     if (!generated) {
-      const fallbackTitle =
-        prompt.split("\n")[0]?.slice(0, 80) || "Nouvelle tâche IA";
-      const fallbackDesc = `Généré automatiquement — le service IA était indisponible. Contenu: ${prompt}`;
       return NextResponse.json(
         {
-          success: true,
-          tasks: [{ title: fallbackTitle, description: fallbackDesc }],
+          success: false,
+          message:
+            "Le service IA est momentanément indisponible. Réessayez dans quelques instants.",
         },
-        { status: 200 }
+        { status: 503 }
       );
     }
 
-    const parsed = parseGeneratedIntoTasks(generated);
-    if (!parsed.length) {
-      const fallbackTitle =
-        prompt.split("\n")[0]?.slice(0, 80) || "Nouvelle tâche IA";
-      return NextResponse.json(
-        {
-          success: true,
-          tasks: [
-            {
-              title: fallbackTitle,
-              description: "Aucune description fournie.",
-            },
-          ],
-        },
-        { status: 200 }
-      );
-    }
-
-    return NextResponse.json({ success: true, tasks: parsed }, { status: 200 });
-  } catch (err: any) {
+    const tasks = parseGeneratedIntoTasks(generated);
+    return NextResponse.json({ success: true, tasks });
+  } catch (err) {
     console.error("/api/auth/tasks/ia error:", err);
     return NextResponse.json(
-      { success: false, message: "Erreur interne", error: err?.message },
+      { success: false, message: "Erreur interne" },
       { status: 500 }
     );
   }

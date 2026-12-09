@@ -53,11 +53,10 @@ export async function deleteCommentAction(commentId: string) {
 
     await prisma.comment.delete({ where: { id: commentId } });
 
-    console.log(`✔️ Commentaire ${commentId} supprimé avec succès (200)`);
 
     return sendSuccess("Commentaire supprimé avec succès");
-  } catch (err: any) {
+  } catch (err) {
     console.error("deleteCommentAction error:", err);
-    return sendServerError("Erreur interne du serveur", err.message);
+    return sendServerError();
   }
 }

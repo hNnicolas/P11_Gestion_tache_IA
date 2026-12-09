@@ -1,25 +1,26 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getUser } from "@/app/actions/users/user";
-import {
-  getAllUsersAction,
-  UserForClient,
-} from "@/app/actions/users/getAllUsersAction";
+import { getAllUsersAction } from "@/app/actions/users/getAllUsersAction";
 import { getAssignedTasksAction } from "@/app/actions/tasks/getAssignedTasksAction";
 import DashboardClient from "./DashboardClient";
 
+export const metadata: Metadata = { title: "Tableau de bord" };
+
 export default async function DashboardPage() {
-  const userFromDb = await getUser();
-  if (!userFromDb) redirect("/login");
+  const user = await getUser();
+  if (!user) redirect("/api/auth/logout");
 
-  // Normalisation du nom pour qu'il soit toujours string
-  const user = {
-    id: userFromDb.id,
-    email: userFromDb.email,
-    name: userFromDb.name ?? "Unknown",
-  };
+  const [tasks, allUsers] = await Promise.all([
+    getAssignedTasksAction(),
+    getAllUsersAction(),
+  ]);
 
-  const tasks = await getAssignedTasksAction();
-  const allUsers: UserForClient[] = await getAllUsersAction();
-
-  return <DashboardClient user={user} tasks={tasks} allUsers={allUsers} />;
+  return (
+    <DashboardClient
+      user={{ ...user, name: user.name ?? "" }}
+      initialTasks={tasks}
+      allUsers={allUsers}
+    />
+  );
 }

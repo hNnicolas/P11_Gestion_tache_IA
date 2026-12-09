@@ -1,6 +1,7 @@
 "use server";
 
-import { IComment, prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma";
+import type { IComment } from "@/types";
 import { cookies } from "next/headers";
 import { verifyToken } from "@/app/utils/auth";
 import { hasProjectAccess } from "@/app/utils/permissions";
@@ -80,13 +81,12 @@ export async function updateCommentAction(commentId: string, content: string) {
       },
     };
 
-    console.log("Commentaire mis à jour :", updatedComment);
 
     return sendSuccess("Commentaire mis à jour avec succès", {
       comment: normalizedComment,
     });
-  } catch (err: any) {
+  } catch (err) {
     console.error("updateCommentAction error:", err);
-    return sendServerError("Erreur interne du serveur", err.message);
+    return sendServerError();
   }
 }

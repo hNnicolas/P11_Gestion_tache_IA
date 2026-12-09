@@ -1,341 +1,218 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { FormEvent, useId, useState } from "react";
 import Image from "next/image";
-import { createTaskWithIAClient } from "@/app/actions/tasks/createTaskWithIAClient";
-import { eventBus } from "@/lib/eventBus";
+import Modal from "@/components/ui/Modal";
+import FormError from "@/components/ui/FormError";
+import type { ITask } from "@/types";
 
-type TaskForModal = {
-  id: string;
-  title: string;
-  description: string | null;
-  isNew?: boolean;
-};
+type DraftTask = { key: string; title: string; description: string };
 
 type Props = {
   isOpen: boolean;
   setIsOpen: (v: boolean) => void;
-  projectId?: string;
+  projectId: string;
+  onTasksCreated: (tasks: Omit<ITask, "project">[]) => void;
 };
 
 export default function CreateTaskModalWithIA({
   isOpen,
   setIsOpen,
   projectId,
+  onTasksCreated,
 }: Props) {
   const [prompt, setPrompt] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [tasks, setTasks] = useState<TaskForModal[]>([]);
-  const [view, setView] = useState<"generate" | "list">("generate");
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<DraftTask[]>([]);
+  const [status, setStatus] = useState<"idle" | "generating" | "saving">(
+    "idle"
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const promptId = useId();
+  const busy = status !== "idle";
 
-  const modalRef = useRef<HTMLDivElement | null>(null);
+  const close = () => {
+    setIsOpen(false);
+    setPrompt("");
+    setDrafts([]);
+    setError(null);
+    setNotice(null);
+  };
 
-  useEffect(() => {
-    if (!isOpen) {
-      setPrompt("");
-      setTasks([]);
-      setView("generate");
-    }
-  }, [isOpen]);
+  const handleGenerate = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!prompt.trim() || busy) return;
+    setStatus("generating");
+    setError(null);
+    setNotice(null);
 
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (!isOpen) return;
-      if (e.key === "Escape") setIsOpen(false);
-      if (e.key === "Enter" && view === "generate") void handleGenerate();
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [isOpen, view, prompt]);
-
-  const normalizeTask = (t: any): TaskForModal => ({
-    id: t.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    title: t.title ?? "",
-    description: t.description ?? null,
-    isNew: true,
-  });
-
-  async function handleGenerate() {
-    if (!prompt.trim() || !projectId) return;
-    setLoading(true);
     try {
-      const INSTRUCTIONS = `
-Si le prompt correspond à UNE tâche déjà existante → réponds STRICTEMENT "DOUBLON".
-Sinon → génère une ou plusieurs tâches :
-- Ligne 1 = titre (max 80 caractères)
-- Lignes suivantes = description sans markdown
-`.trim();
-
-      const ragPrompt = `CONTEXTE :\nAucune tâche client (RAG server-side)\n\nINSTRUCTIONS :\n${INSTRUCTIONS}\n\nPROMPT :\n${prompt}`;
-
-      const res: any = await createTaskWithIAClient({
-        prompt: ragPrompt,
-        projectId,
+      const res = await fetch("/api/auth/tasks/ia", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, projectId }),
       });
+      const data = await res.json().catch(() => null);
 
-      if (!res || !res.success) {
-        alert("Erreur lors de la génération IA.");
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.message || "Erreur lors de la génération IA.");
+      }
+      if (data.duplicate) {
+        setNotice(data.message);
+        return;
+      }
+      if (!Array.isArray(data.tasks) || data.tasks.length === 0) {
+        setNotice("Aucune tâche générée. Reformulez votre demande.");
         return;
       }
 
-      if (res.duplicate) {
-        alert("❌ Cette tâche existe déjà (DOUBLON).");
-        return;
-      }
-
-      const generatedTasks = res.tasks ?? [];
-      if (!Array.isArray(generatedTasks) || generatedTasks.length === 0) {
-        alert("Aucune tâche générée.");
-        return;
-      }
-
-      const mapped = generatedTasks.map((t: any) =>
-        normalizeTask({
-          id: `${Date.now()}-${Math.random()}`,
+      setDrafts((prev) => [
+        ...prev,
+        ...data.tasks.map((t: { title: string; description: string }) => ({
+          key: crypto.randomUUID(),
           title: t.title,
-          description: t.description,
-        })
-      );
-
-      setTasks((prev) => [...prev, ...mapped]);
-      setView("list");
+          description: t.description ?? "",
+        })),
+      ]);
+      setPrompt("");
+      setNotice(`${data.tasks.length} tâche(s) proposée(s).`);
     } catch (err) {
-      console.error("handleGenerate error:", err);
-      alert("Erreur lors de la génération IA.");
+      setError((err as Error).message);
     } finally {
-      setLoading(false);
+      setStatus("idle");
     }
-  }
+  };
 
-  async function handleAddTasksToProject() {
-    if (!projectId || tasks.length === 0) return;
-    setLoading(true);
+  const handleAddTasks = async () => {
+    if (drafts.length === 0 || busy) return;
+    setStatus("saving");
+    setError(null);
 
     try {
-      for (const t of tasks) {
-        try {
-          const res = await fetch(`/api/projects/${projectId}/tasks`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              title: t.title,
-              description: t.description ?? "",
-            }),
-          });
-
-          const data = await res.json();
-          console.log("Task added to Prisma:", data);
-
-          if (res.ok && data?.success && data?.task) {
-            eventBus.emit("taskCreated", data.task);
-          } else {
-            console.error("❌ Error adding task:", data);
-          }
-        } catch (err) {
-          console.error("❌ Network or server error adding task:", err);
-        }
+      const res = await fetch(`/api/projects/${projectId}/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tasks: drafts.map(({ title, description }) => ({ title, description })),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.message || "Erreur lors de l'ajout des tâches.");
       }
 
-      setTasks([]);
-      setView("generate");
-      setPrompt("");
-      setIsOpen(false);
+      onTasksCreated(data.tasks);
+      close();
     } catch (err) {
-      console.error("❌ handleAddTasksToProject error:", err);
-      alert("Erreur lors de l'ajout des tâches.");
+      setError((err as Error).message);
     } finally {
-      setLoading(false);
+      setStatus("idle");
     }
-  }
+  };
 
-  function handleDelete(id: string) {
-    setTasks((prev) => prev.filter((t) => t.id !== id));
-  }
-
-  function handleUpdateField(
-    id: string,
-    field: "title" | "description",
-    value: string
-  ) {
-    setTasks((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, [field]: value } : t))
+  const updateDraft = (key: string, field: "title" | "description", value: string) =>
+    setDrafts((prev) =>
+      prev.map((t) => (t.key === key ? { ...t, [field]: value } : t))
     );
-  }
-
-  if (!isOpen) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
+    <Modal
+      isOpen={isOpen}
+      onClose={close}
+      className="max-w-lg min-h-[60vh]"
+      icon={<Image src="/images/icons/star.png" width={20} height={20} alt="" />}
+      title={drafts.length ? "Tâches proposées" : "Créer une tâche avec l'IA"}
     >
-      <div
-        ref={modalRef}
-        className="bg-white rounded-2xl p-6 w-full max-w-lg shadow-xl h-[800px] flex flex-col"
-      >
-        <div className="flex justify-between items-center mb-5">
-          <div className="flex items-center gap-2">
-            <Image
-              src="/images/icons/star.png"
-              width={20}
-              height={20}
-              alt="star"
-            />
-            <h2 className="text-xl font-semibold">
-              {view === "generate"
-                ? "Créer une tâche avec IA"
-                : "Vos tâches..."}
-            </h2>
-          </div>
+      {drafts.length > 0 && (
+        <>
+          <ul className="flex flex-1 flex-col gap-4 overflow-y-auto pb-4" aria-label="Tâches générées">
+            {drafts.map((task, index) => (
+              <li
+                key={task.key}
+                className="rounded-[20px] border border-[#E5E7EB] bg-white p-5 shadow-sm"
+              >
+                <label htmlFor={`${task.key}-title`} className="sr-only">
+                  Titre de la tâche {index + 1}
+                </label>
+                <input
+                  id={`${task.key}-title`}
+                  value={task.title}
+                  onChange={(e) => updateDraft(task.key, "title", e.target.value)}
+                  className="mb-1 w-full rounded border border-transparent text-lg font-semibold hover:border-gray-200"
+                />
+                <label htmlFor={`${task.key}-desc`} className="sr-only">
+                  Description de la tâche {index + 1}
+                </label>
+                <textarea
+                  id={`${task.key}-desc`}
+                  value={task.description}
+                  onChange={(e) =>
+                    updateDraft(task.key, "description", e.target.value)
+                  }
+                  rows={3}
+                  className="mb-3 w-full resize-none rounded border border-transparent text-sm text-gray-700 hover:border-gray-200"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDrafts((prev) => prev.filter((t) => t.key !== task.key))
+                  }
+                  className="flex items-center gap-1 text-sm text-gray-700 hover:text-black"
+                >
+                  <Image src="/images/icons/drop.png" width={16} height={16} alt="" />
+                  Retirer<span className="sr-only"> la tâche « {task.title} »</span>
+                </button>
+              </li>
+            ))}
+          </ul>
 
           <button
-            onClick={() => {
-              setIsOpen(false);
-              setPrompt("");
-            }}
-            aria-label="Fermer"
+            type="button"
+            onClick={handleAddTasks}
+            disabled={busy}
+            aria-busy={status === "saving"}
+            className="mx-auto mb-3 rounded-full bg-black px-6 py-2 text-sm font-medium text-white hover:bg-gray-800 disabled:bg-gray-500"
           >
-            <Image
-              src="/images/icons/close-modal.png"
-              width={22}
-              height={22}
-              alt="close"
-            />
+            {status === "saving"
+              ? "Ajout en cours…"
+              : `+ Ajouter ${drafts.length} tâche${drafts.length > 1 ? "s" : ""}`}
           </button>
-        </div>
+        </>
+      )}
 
-        {view === "list" && (
-          <div className="flex flex-col h-full">
-            <div
-              className="flex-1 overflow-y-auto pr-1 flex flex-col gap-4 pb-4"
-              role="region"
-              aria-label="Liste des tâches générées"
-            >
-              {tasks.map((task) => (
-                <div
-                  key={task.id}
-                  className="bg-white border border-[#E5E7EB] rounded-[20px] p-5 shadow-sm"
-                >
-                  <input
-                    value={task.title}
-                    aria-label="Titre de la tâche"
-                    onChange={(e) =>
-                      handleUpdateField(task.id, "title", e.target.value)
-                    }
-                    className="w-full outline-none text-lg font-semibold mb-1"
-                  />
+      <div className="mt-auto">
+        <p role="status" className="mb-2 text-sm text-gray-700 empty:hidden">
+          {status === "generating" ? "Génération en cours…" : notice}
+        </p>
+        <FormError message={error} />
 
-                  <textarea
-                    value={task.description ?? ""}
-                    aria-label="Description de la tâche"
-                    onChange={(e) =>
-                      handleUpdateField(task.id, "description", e.target.value)
-                    }
-                    className="w-full outline-none text-sm text-gray-600 mb-4 resize-none"
-                    rows={3}
-                  />
-
-                  <div className="flex items-center gap-4 text-sm text-gray-600">
-                    <button
-                      onClick={() => handleDelete(task.id)}
-                      className="flex items-center gap-1 hover:opacity-70"
-                    >
-                      <Image
-                        src="/images/icons/drop.png"
-                        width={16}
-                        height={16}
-                        alt="delete"
-                      />
-                      Supprimer
-                    </button>
-                    <span className="text-gray-300">|</span>
-                    <button
-                      onClick={() =>
-                        setEditingId(editingId === task.id ? null : task.id)
-                      }
-                      className="flex items-center gap-1 hover:opacity-70"
-                    >
-                      <Image
-                        src="/images/icons/edit.png"
-                        width={14}
-                        height={14}
-                        alt="edit"
-                      />
-                      {editingId === task.id ? "Fin édition" : "Modifier"}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <button
-              onClick={handleAddTasksToProject}
-              className="bg-black text-white rounded-full px-6 py-2 text-sm font-medium mb-3 hover:opacity-90 mx-auto"
-            >
-              + Ajouter les tâches
-            </button>
-
-            <div className="sticky bottom-0 bg-[#F9FAFB] rounded-[20px] p-3 flex items-center gap-2">
-              <input
-                type="text"
-                aria-label="Champ de saisie pour générer des tâches"
-                placeholder="Décrivez les tâches que vous souhaitez ajouter..."
-                className="flex-1 bg-transparent outline-none px-2 py-2"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && void handleGenerate()}
-              />
-
-              <button
-                onClick={handleGenerate}
-                disabled={loading}
-                aria-label="Ajouter tâche IA"
-                className="rounded-full w-10 h-10 flex items-center justify-center bg-orange-500"
-              >
-                <Image
-                  src="/images/icons/button-IA.png"
-                  width={18}
-                  height={18}
-                  alt="ia"
-                />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {view === "generate" && (
-          <div className="flex flex-col justify-end flex-1">
-            <div className="mt-auto bg-[#F9FAFB] rounded-[20px] p-3 flex items-center gap-2">
-              <input
-                type="text"
-                placeholder="Décrivez une tâche que vous souhaitez ajouter..."
-                className="flex-1 bg-transparent outline-none px-2 py-2"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-              />
-              <button
-                onClick={handleGenerate}
-                disabled={loading}
-                className="rounded-full w-10 h-10 flex items-center justify-center bg-orange-500"
-              >
-                <Image
-                  src="/images/icons/star-white.png"
-                  width={14}
-                  height={14}
-                  alt="étoile blanche"
-                />
-              </button>
-            </div>
-            {loading && (
-              <p className="text-xs text-gray-500 mt-2">
-                ✨ Génération en cours...
-              </p>
-            )}
-          </div>
-        )}
+        <form
+          onSubmit={handleGenerate}
+          className="mt-2 flex items-center gap-2 rounded-[20px] bg-[#F3F4F6] p-3"
+        >
+          <label htmlFor={promptId} className="sr-only">
+            Décrivez les tâches à générer
+          </label>
+          <input
+            id={promptId}
+            type="text"
+            maxLength={1000}
+            placeholder="Décrivez les tâches à ajouter…"
+            className="flex-1 bg-transparent px-2 py-2"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            data-autofocus
+          />
+          <button
+            type="submit"
+            disabled={busy || !prompt.trim()}
+            aria-label="Générer les tâches"
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-(--color-principal) disabled:bg-gray-500"
+          >
+            <Image src="/images/icons/star-white.png" width={14} height={14} alt="" />
+          </button>
+        </form>
       </div>
-    </div>
+    </Modal>
   );
 }

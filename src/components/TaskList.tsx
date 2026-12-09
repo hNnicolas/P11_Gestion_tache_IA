@@ -1,7 +1,5 @@
-"use client";
-
 import TaskCard from "@/components/TaskCard";
-import { ITask } from "@/lib/prisma";
+import type { ITask } from "@/types";
 
 interface TasksListProps {
   tasks: ITask[];
@@ -9,23 +7,13 @@ interface TasksListProps {
 }
 
 export default function TasksList({ tasks, onTaskView }: TasksListProps) {
-  if (!tasks || tasks.length === 0) {
-    return (
-      <div className="text-gray-400 text-sm italic">Aucune tâche assignée</div>
-    );
-  }
-
   return (
-    <div className="flex flex-col">
+    <ul className="flex flex-col gap-4">
       {tasks.map((task) => (
-        <div
-          key={task.id}
-          className="mb-4 last:mb-0 cursor-pointer"
-          onClick={() => onTaskView(task)}
-        >
+        <li key={task.id}>
           <TaskCard task={task} onTaskView={onTaskView} />
-        </div>
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }

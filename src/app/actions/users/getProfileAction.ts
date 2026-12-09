@@ -1,58 +1,44 @@
-"use server";
-
+import "server-only";
+import { cache } from "react";
 import { prisma } from "@/lib/prisma";
-import { cookies } from "next/headers";
-import { verifyToken } from "@/app/utils/auth";
-import {
-  getUserProjectRole,
-  hasProjectAccess,
-  Role,
-} from "@/app/utils/permissions";
+import { getUser } from "@/app/actions/users/user";
+import { getUserProjectRole } from "@/app/utils/permissions";
 
-export const getProjectByIdAction = async (projectId: string) => {
-  if (!projectId) throw new Error("ID du projet manquant");
+const userSelect = { id: true, name: true, email: true } as const;
 
-  const cookieStore = await cookies();
-  const authToken = cookieStore.get("auth_token")?.value;
-  if (!authToken) throw new Error("Non authentifié");
+export const getProjectByIdAction = cache(async (projectId: string) => {
+  const user = await getUser();
+  if (!user || !projectId) return null;
 
-  const user = await verifyToken(authToken);
-  if (!user) throw new Error("Token invalide");
-
-  const access = await hasProjectAccess(user.userId, projectId);
-
-  if (!access) throw new Error("Accès refusé au projet");
+  const role = await getUserProjectRole(user.id, projectId);
+  if (!role) return null;
 
   const project = await prisma.project.findUnique({
     where: { id: projectId },
     include: {
-      owner: { select: { id: true, name: true, email: true } },
-      members: {
-        include: { user: { select: { id: true, name: true, email: true } } },
-      },
+      owner: { select: userSelect },
+      members: { include: { user: { select: userSelect } } },
       tasks: {
         include: {
-          creator: { select: { id: true, name: true, email: true } },
-          assignees: {
-            include: {
-              user: { select: { id: true, name: true, email: true } },
-            },
-          },
+          assignees: { include: { user: { select: userSelect } } },
           comments: {
-            include: {
-              author: { select: { id: true, name: true, email: true } },
-            },
+            include: { author: { select: { id: true, name: true } } },
+            orderBy: { createdAt: "asc" },
           },
         },
         orderBy: { createdAt: "desc" },
       },
-      _count: { select: { tasks: true } },
     },
   });
+  if (!project) return null;
 
-  if (!project) throw new Error("Projet non trouvé");
+  return {
+    ...project,
+    userRole: role,
+    currentUser: { id: user.id, name: user.name ?? "", email: user.email },
+  };
+});
 
-  const role: Role | null = await getUserProjectRole(user.userId, projectId);
-
-  return { ...project, userRole: role };
-};
+export type ProjectDetails = NonNullable<
+  Awaited<ReturnType<typeof getProjectByIdAction>>
+>;

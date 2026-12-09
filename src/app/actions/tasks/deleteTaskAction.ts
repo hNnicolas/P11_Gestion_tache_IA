@@ -32,13 +32,10 @@ export async function deleteTaskAction(projectId: string, taskId: string) {
 
     await prisma.task.delete({ where: { id: taskId } });
 
-    console.log(
-      `[TASK DELETE SUCCESS] taskId=${taskId} projectId=${projectId} userId=${user.userId}`
-    );
 
     return sendSuccess("Tâche supprimée avec succès");
-  } catch (err: any) {
+  } catch (err) {
     console.error("deleteTaskAction error:", err);
-    return sendServerError("Erreur interne du serveur", err.message);
+    return sendServerError();
   }
 }

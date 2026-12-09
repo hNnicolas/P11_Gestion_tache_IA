@@ -1,99 +1,66 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { FormEvent, useState } from "react";
 import { updateProfileAction } from "@/app/actions/users/updateProfileAction";
 import ApiMessage from "@/components/ApiMessage";
 import ChangePasswordModal from "@/components/ChangePasswordModal";
 import { ApiResponse } from "@/types";
 import { useUser } from "@/context/UserContext";
 
-interface User {
-  id: string;
-  name: string;
-  email: string;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-export default function ProfilPageClient({
-  initialUser,
-}: {
-  initialUser: User;
-}) {
-  const { user: contextUser, setUser } = useUser(); // context
-  const [prenom, setPrenom] = useState("");
-  const [nom, setNom] = useState("");
-  const [email, setEmail] = useState("");
+export default function ProfilPageClient() {
+  const { user, setUser } = useUser();
+  const [firstName, ...rest] = (user?.name ?? "").split(" ");
+  const [prenom, setPrenom] = useState(firstName ?? "");
+  const [nom, setNom] = useState(rest.join(" "));
+  const [email, setEmail] = useState(user?.email ?? "");
+  const [loading, setLoading] = useState(false);
   const [apiResponse, setApiResponse] = useState<ApiResponse | null>(null);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
 
-  // Initialiser les champs du formulaire avec initialUser ou contextUser
-  useEffect(() => {
-    const currentUser = contextUser || initialUser;
-    if (currentUser) {
-      const nameParts = currentUser.name.split(" ");
-      setPrenom(nameParts.shift() || "");
-      setNom(nameParts.join(" ") || "");
-      setEmail(currentUser.email);
-
-      // Met à jour le context au chargement initial
-      if (!contextUser) setUser(currentUser);
-    }
-  }, [initialUser, contextUser, setUser]);
-
-  const handleUpdateProfile = async () => {
-    if (!prenom || !nom || !email) {
-      setApiResponse({
-        success: false,
-        message: "Veuillez remplir tous les champs.",
-      });
-      return;
-    }
-
+  const handleUpdateProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
     try {
       const updated = await updateProfileAction({
-        name: `${prenom} ${nom}`,
+        name: `${prenom.trim()} ${nom.trim()}`.trim(),
         email,
       });
-
-      // Met à jour le context => Header se met à jour instantanément
       setUser(updated);
-
       setApiResponse({ success: true, message: "Profil mis à jour !" });
-    } catch (err: any) {
+    } catch (err) {
       setApiResponse({
         success: false,
         message: "Impossible de mettre à jour le profil",
-        error: err.message,
+        error: (err as Error).message,
       });
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#F9FAFB] p-6 pb-50">
+    <div className="px-4 py-6 pb-24 md:px-6">
       <ApiMessage response={apiResponse} />
 
-      <section className="max-w-[1500px] mx-auto mt-10 bg-white p-12 rounded-[10px] border border-[#E5E7EB] shadow-sm">
-        <h1 className="text-black font-semibold text-xl">Mon compte</h1>
-        <p className="mt-1 mb-10 text-[--color-sous-texte]">
-          {prenom} {nom}
-        </p>
+      <section
+        aria-labelledby="profile-title"
+        className="mx-auto mt-6 max-w-[1500px] rounded-[10px] border border-[#E5E7EB] bg-white p-6 shadow-sm md:p-12"
+      >
+        <h1 id="profile-title" className="text-xl font-semibold text-black">
+          Mon compte
+        </h1>
+        <p className="mt-1 mb-10 text-(--color-sous-texte)">{user?.name}</p>
 
-        <form
-          className="flex flex-col gap-6"
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleUpdateProfile();
-          }}
-        >
+        <form className="flex flex-col gap-6" onSubmit={handleUpdateProfile}>
           <div>
-            <label htmlFor="nom" className="small-text block mb-2">
+            <label htmlFor="nom" className="small-text mb-2 block">
               Nom
             </label>
             <input
               id="nom"
               type="text"
-              className="w-full h-12 px-4 rounded-lg border border-[#E5E7EB]"
+              autoComplete="family-name"
+              className="h-12 w-full rounded-lg border border-gray-300 px-4"
               value={nom}
               onChange={(e) => setNom(e.target.value)}
               required
@@ -101,13 +68,14 @@ export default function ProfilPageClient({
           </div>
 
           <div>
-            <label htmlFor="prenom" className="small-text block mb-2">
+            <label htmlFor="prenom" className="small-text mb-2 block">
               Prénom
             </label>
             <input
               id="prenom"
               type="text"
-              className="w-full h-12 px-4 rounded-lg border border-[#E5E7EB]"
+              autoComplete="given-name"
+              className="h-12 w-full rounded-lg border border-gray-300 px-4"
               value={prenom}
               onChange={(e) => setPrenom(e.target.value)}
               required
@@ -115,13 +83,14 @@ export default function ProfilPageClient({
           </div>
 
           <div>
-            <label htmlFor="email" className="small-text block mb-2">
+            <label htmlFor="email" className="small-text mb-2 block">
               Email
             </label>
             <input
               id="email"
               type="email"
-              className="w-full h-12 px-4 rounded-lg border border-[#E5E7EB]"
+              autoComplete="email"
+              className="h-12 w-full rounded-lg border border-gray-300 px-4"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -130,17 +99,19 @@ export default function ProfilPageClient({
 
           <button
             type="submit"
-            className="mt-6 bg-black text-white! px-6 py-3 rounded-lg small-text w-fit hover:bg-[#1c1c1c]"
+            disabled={loading}
+            aria-busy={loading}
+            className="mt-6 w-fit rounded-lg bg-black px-6 py-3 text-sm text-white hover:bg-gray-800 disabled:bg-gray-500"
           >
-            Modifier les informations
+            {loading ? "Enregistrement…" : "Modifier les informations"}
           </button>
         </form>
 
-        <div className="mt-12 border-t pt-8">
+        <div className="mt-12 border-t border-gray-200 pt-8">
           <button
             type="button"
             onClick={() => setIsPasswordModalOpen(true)}
-            className="px-6 py-3 rounded-lg small-text hover bg-gray-200 text-gray-800"
+            className="rounded-lg bg-gray-200 px-6 py-3 text-sm text-gray-900 hover:bg-gray-300"
           >
             Changer le mot de passe
           </button>
@@ -148,7 +119,12 @@ export default function ProfilPageClient({
       </section>
 
       {isPasswordModalOpen && (
-        <ChangePasswordModal onClose={() => setIsPasswordModalOpen(false)} />
+        <ChangePasswordModal
+          onClose={() => setIsPasswordModalOpen(false)}
+          onSuccess={() =>
+            setApiResponse({ success: true, message: "Mot de passe mis à jour !" })
+          }
+        />
       )}
     </div>
   );

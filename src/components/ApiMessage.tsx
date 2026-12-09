@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { ApiResponse } from "@/types";
 
 interface ApiMessageProps {
@@ -10,57 +10,53 @@ interface ApiMessageProps {
 
 export default function ApiMessage({
   response,
-  duration = 5000,
+  duration = 6000,
 }: ApiMessageProps) {
-  const [visible, setVisible] = useState(false);
-  const messageRef = useRef<HTMLDivElement | null>(null);
+  const [dismissed, setDismissed] = useState<ApiResponse | null>(null);
 
   useEffect(() => {
-    if (response) {
-      setVisible(true);
-
-      messageRef.current?.focus();
-
-      const timer = setTimeout(() => setVisible(false), duration);
-      return () => clearTimeout(timer);
-    }
+    if (!response) return;
+    const timer = setTimeout(() => setDismissed(response), duration);
+    return () => clearTimeout(timer);
   }, [response, duration]);
 
-  if (!response || !visible) return null;
-
-  const isSuccess = response.success;
-  const bgColor = isSuccess ? "bg-green-100" : "bg-red-100";
-  const textColor = isSuccess ? "text-green-800" : "text-red-800";
-  const borderColor = isSuccess ? "border-green-400" : "border-red-400";
+  const visible = response && dismissed !== response;
+  const isSuccess = response?.success;
 
   return (
     <div
-      ref={messageRef}
-      role="alert"
-      aria-live="assertive"
+      role={isSuccess ? "status" : "alert"}
+      aria-live={isSuccess ? "polite" : "assertive"}
       aria-atomic="true"
-      tabIndex={0}
-      className={`fixed top-5 right-5 max-w-xs w-full p-4 border-l-4 rounded shadow ${bgColor} ${borderColor} ${textColor} z-50 outline-none animate-fadeIn`}
-      style={{ transition: "opacity 0.3s ease" }}
+      className="pointer-events-none fixed top-5 right-5 z-60 w-full max-w-xs"
     >
-      <div className="flex justify-between items-start gap-2">
-        <div>
-          <p className="font-semibold">{isSuccess ? "Succès" : "Erreur"}</p>
-          <p className="text-sm">{response.message}</p>
-
-          {response.error && (
-            <p className="text-xs mt-1 text-gray-600">{response.error}</p>
-          )}
-        </div>
-
-        <button
-          aria-label="Fermer la notification"
-          onClick={() => setVisible(false)}
-          className="text-sm font-bold text-gray-600 hover:text-gray-800 focus:outline-none focus:ring-2 focus:ring-gray-400 rounded"
+      {visible && (
+        <div
+          className={`pointer-events-auto rounded border-l-4 p-4 shadow ${
+            isSuccess
+              ? "border-green-600 bg-green-50 text-green-900"
+              : "border-red-600 bg-red-50 text-red-900"
+          }`}
         >
-          ✕
-        </button>
-      </div>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="font-semibold">{isSuccess ? "Succès" : "Erreur"}</p>
+              <p className="text-sm">{response.message}</p>
+              {response.error && (
+                <p className="mt-1 text-xs text-gray-700">{response.error}</p>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label="Fermer la notification"
+              onClick={() => setDismissed(response)}
+              className="rounded px-1 text-sm font-bold text-gray-700 hover:text-black"
+            >
+              <span aria-hidden="true">✕</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
